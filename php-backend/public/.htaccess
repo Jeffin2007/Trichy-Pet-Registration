@@ -1,0 +1,50 @@
+# Tiruchirappalli City Municipal Corporation — Pet Registration Portal
+# Apache 2.4+ Security & Routing Configuration for https://www.smarttrichy.in/
+
+Options -Indexes -MultiViews
+ServerSignature Off
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Enforce HTTPS on production domain
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !https
+    RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1) [NC]
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+    # Pass Authorization header to PHP-FPM / CGI
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    # Block direct HTTP access to hidden dotfiles, env, SQL, PHP internals, CLI, or storage
+    RewriteRule (^|/)\.(?!well-known/) - [F,L]
+    RewriteRule ^(src|sql|cli|storage|audit-vault)(/|$) - [F,L]
+
+    # Route all /api/* requests to the PHP front controller
+    RewriteCond %{REQUEST_URI} /api(/|$)
+    RewriteRule ^ index.php [L,QSA]
+
+    # Serve existing static frontend build files directly (assets/, favicon, emblem, etc.)
+    RewriteCond %{REQUEST_FILENAME} -f [OR]
+    RewriteCond %{REQUEST_FILENAME} -d
+    RewriteRule ^ - [L]
+
+    # SPA fallback to React index.html (when dist/ is deployed alongside public/)
+    RewriteCond %{DOCUMENT_ROOT}/index.html -f
+    RewriteRule ^ /index.html [L]
+</IfModule>
+
+# Block direct access to sensitive file extensions
+<FilesMatch "\.(env|sql|log|bak|ini|sh|jsonl|p12|pem|key|crt|composer|lock)$">
+    Require all denied
+</FilesMatch>
+
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "geolocation=(), microphone=(), camera=(self)"
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    Header always unset X-Powered-By
+</IfModule>

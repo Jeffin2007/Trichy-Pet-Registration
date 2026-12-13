@@ -1,0 +1,36 @@
+# Private runtime data, SQLite databases, write-once PDFs & audit vaults
+server-data*/
+php-backend/storage/
+php-backend/audit-vault/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.jsonl
+
+# Cryptographic keys, certificates & keystores
+*.p12
+*.pfx
+*.pem
+*.key
+*.crt
+*.cer
+*.jks
+*.secret
+
+# Environment files & credentials (allow template .env.example only)
+.env
+.env.*
+!.env.example
+php-backend/.env
+php-backend/.env.*
+!php-backend/.env.example
+
+# Dependencies, build artifacts & local caches
+node_modules/
+dist/
+.taste-skill/
+*.log
+security-test-results.json
+.DS_Store
+Thumbs.db

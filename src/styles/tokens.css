@@ -1,0 +1,69 @@
+:root {
+  /* Warm Sunlit Emerald-Teal + Terracotta Civic Palette */
+  --teal-950: #073632;
+  --teal-900: #0b4f4a;
+  --teal-800: #0f665f;
+  --teal-700: #157f76;
+  --teal-100: #dff3ef;
+  --teal-50: #eef9f6;
+
+  /* Energetic Terracotta & Sunlit Marigold Accents */
+  --coral-600: #d15622;
+  --coral-500: #e86a33;
+  --coral-100: #fdebe2;
+  --marigold-500: #f2a63b;
+  --marigold-400: #f7be5e;
+  --marigold-100: #fef4df;
+
+  /* Warm Sunlit Paper Neutrals */
+  --canvas: #fbf8f3;
+  --surface: #ffffff;
+  --surface-subtle: #f3ede2;
+  --border: #e5ddd0;
+  --border-strong: #cfc4b2;
+
+  /* High-Contrast Warm Charcoal Ink */
+  --ink-900: #162321;
+  --ink-700: #3a4c49;
+  --ink-500: #627572;
+  --ink-400: #879895;
+
+  /* Inverse Surface (Emerald Sidebar & Brand Panel) */
+  --p-inv-bg: var(--teal-900);
+  --p-inv-surface: rgba(255, 255, 255, 0.08);
+  --p-inv-ink: #ffffff;
+  --p-inv-muted: #cce3df;
+  --p-accent: var(--marigold-400);
+  --p-accent-ink: var(--teal-950);
+
+  /* Semantic Status */
+  --success-700: #157347;
+  --success-100: #e2f6ec;
+  --warning-700: #a15807;
+  --warning-100: #fef2db;
+  --danger-700: #c02a24;
+  --danger-100: #fdebea;
+
+  /* Expressive Typography: Fraunces (Editorial Display) + DM Sans (Crisp UI) + Tamil */
+  --font-display: 'Fraunces', 'Noto Sans Tamil', Georgia, serif;
+  --font-body: 'DM Sans', 'Noto Sans Tamil', system-ui, -apple-system, sans-serif;
+
+  /* Radii */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
+  --radius-pill: 999px;
+
+  /* Warm Tactile Elevation */
+  --shadow-xs: 0 1px 2px rgba(11, 79, 74, 0.06);
+  --shadow-sm: 0 4px 12px rgba(11, 79, 74, 0.07), 0 1px 3px rgba(11, 79, 74, 0.04);
+  --shadow-md: 0 14px 34px rgba(11, 79, 74, 0.1), 0 3px 10px rgba(11, 79, 74, 0.05);
+  --shadow-lg: 0 24px 54px rgba(7, 54, 50, 0.22);
+
+  /* Layout */
+  --sidebar-w: 272px;
+  --topbar-h: 64px;
+  --bottomnav-h: 68px;
+  --tap-min: 44px;
+}
