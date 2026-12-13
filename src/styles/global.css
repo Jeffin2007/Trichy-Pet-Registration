@@ -1602,6 +1602,26 @@ textarea {
   margin-top: 2px;
 }
 
+.portal-footer {
+  margin-top: 28px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-500);
+}
+
+.portal-footer strong {
+  color: var(--ink-700);
+  font-weight: 600;
+}
+
+.portal-footer--auth {
+  width: 100%;
+  max-width: 440px;
+  margin-top: 20px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

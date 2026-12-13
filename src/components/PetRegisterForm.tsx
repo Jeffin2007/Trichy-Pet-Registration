@@ -32,11 +32,11 @@ const EMPTY_DRAFT: DraftPet = {
   sex: 'Male',
   ageYears: '',
   ageMonths: '',
-  isSterilized: 'No',
-  isAdoptedFromStreet: 'No',
-  isMicrochipped: 'No',
+  isSterilized: '' as never,
+  isAdoptedFromStreet: '' as never,
+  isMicrochipped: '' as never,
   microchipNumber: '',
-  isArvAdministered: 'Yes',
+  isArvAdministered: '' as never,
   arvDate: '',
   lastDewormingDate: '',
   otherVaccination: 'None',
@@ -150,12 +150,18 @@ export function PetRegisterForm({ ownerId, onSubmitBatch }: PetRegisterFormProps
     }
     if (!d.colour) return 'Colour is required.';
     if (d.ageYears === '' || d.ageMonths === '') return 'Age (Years and Months) is required.';
+    if (!d.isSterilized) return 'Please select Yes or No for Pet Sterilized.';
+    if (!d.isAdoptedFromStreet) return 'Please select Yes or No for Street Adopted.';
+    if (!d.isMicrochipped) return 'Please select Yes or No for 15-Digit RFID Microchip.';
     if (
       d.isMicrochipped === 'Yes' &&
       d.microchipNumber.length > 0 &&
       d.microchipNumber.length !== 15
     ) {
       return 'ISO RFID Microchip Number must be exactly 15 digits (or leave blank if unavailable).';
+    }
+    if (!d.isArvAdministered) {
+      return 'Please select Yes or No for Anti-Rabies Vaccination (ARV).';
     }
     if (d.isArvAdministered === 'Yes') {
       const arvErr = validateArvDateWithin365Days(d.arvDate);

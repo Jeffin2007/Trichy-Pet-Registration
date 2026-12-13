@@ -204,6 +204,10 @@ export function AuthViews({
             }}
           />
         )}
+        <footer className="portal-footer portal-footer--auth">
+          © {new Date().getFullYear()} Tiruchirappalli City Municipal Corporation · Developed by{' '}
+          <strong>Jeffin Josva S</strong>
+        </footer>
       </main>
     </div>
   );

@@ -116,7 +116,6 @@ export function DashboardShell({
           { id: 'profile', label: 'Profile', shortLabel: 'Profile', icon: User },
         ]
       : [
-          { id: 'register-pet', label: 'Pet Register', shortLabel: 'Register', icon: PawPrint },
           {
             id: 'pet-details',
             label: 'Pet Details',
@@ -258,6 +257,11 @@ export function DashboardShell({
           )}
 
           {activeTab === 'profile' && <ProfileView user={user} onLogout={onLogout} />}
+
+          <footer className="portal-footer">
+            © {new Date().getFullYear()} Tiruchirappalli City Municipal Corporation · Developed by{' '}
+            <strong>Jeffin Josva S</strong>
+          </footer>
         </div>
       </main>
 

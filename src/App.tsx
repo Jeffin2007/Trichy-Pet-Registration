@@ -52,7 +52,7 @@ export function App() {
   const [lang, setLang] = useState<Language>('en');
   const [sopOpen, setSopOpen] = useState(false);
   const getDefaultTab = (u: UserAccount | null): DashboardTab => {
-    if (!u || u.role === 'Pet Owner') return 'register-pet';
+    if (!u || u.role === 'Pet Owner') return 'pet-details';
     if (u.role === 'Official') return 'review-queue';
     return 'admin-overview';
   };

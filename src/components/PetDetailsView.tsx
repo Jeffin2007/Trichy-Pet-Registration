@@ -335,7 +335,10 @@ export function PetDetailsView({
 
         {mode === 'owner' && onAddNew && (
           <button type="button" className="btn btn-primary" onClick={onAddNew}>
-            <Plus size={16} /> Register New Pet
+            <Plus size={16} /> Register New Pet{' '}
+            <span className="tamil-sub" style={{ color: 'inherit', opacity: 0.9 }}>
+              / புதிய செல்லப்பிராணி பதிவு
+            </span>
           </button>
         )}
       </div>
@@ -529,7 +532,8 @@ export function PetDetailsView({
                   {mode === 'owner' &&
                     ((pet.status === 'Approved' &&
                       pet.lifecycleStatus === 'Active' &&
-                      !pet.pendingTransfer) ||
+                      !pet.pendingTransfer &&
+                      isWithinRenewalWindow(pet.validUntil)) ||
                       (pet.status === 'Action Needed' && pet.lifecycleStatus !== 'Deceased')) &&
                     onRenew && (
                       <button
@@ -1637,6 +1641,14 @@ export function PetDetailsView({
       )}
     </div>
   );
+}
+
+function isWithinRenewalWindow(validUntil: string): boolean {
+  if (!validUntil) return false;
+  const exp = new Date(`${validUntil.slice(0, 10)}T23:59:59`);
+  if (Number.isNaN(exp.getTime())) return false;
+  const diffDays = (exp.getTime() - Date.now()) / (1000 * 60 * 60 * 24);
+  return diffDays <= 10;
 }
 
 function ApplicationProgressBar({ pet }: { pet: PetApplication }) {
