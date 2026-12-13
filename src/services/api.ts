@@ -265,7 +265,6 @@ export function registerPetOwner(
     createdAt: new Date().toISOString(),
   };
   saveJson(STORAGE_KEYS.USERS, [...users, newUser]);
-  saveJson(STORAGE_KEYS.SESSION, newUser);
   return { ok: true, user: newUser };
 }
 
@@ -470,16 +469,19 @@ export function reviewPetApplication(
 ): PetApplication[] {
   ensureSeeded();
   const all = loadJson<PetApplication[]>(STORAGE_KEYS.PETS, SEED_PETS).map(normalizePet);
-  const updated = all.map((p) =>
-    p.id === petId
-      ? {
-          ...p,
-          status,
-          reviewNote,
-          ...(status === 'Approved' ? { validUntil: addOneYearIso(new Date().toISOString()) } : {}),
-        }
-      : p,
-  );
+  const updated = all.map((p) => {
+    if (p.id !== petId) return p;
+    // A deceased pet record is permanently closed and cannot be approved
+    if (status === 'Approved' && p.lifecycleStatus === 'Deceased') {
+      return p;
+    }
+    return {
+      ...p,
+      status,
+      reviewNote,
+      ...(status === 'Approved' ? { validUntil: addOneYearIso(new Date().toISOString()) } : {}),
+    };
+  });
   saveJson(STORAGE_KEYS.PETS, updated);
   return updated;
 }
@@ -495,24 +497,29 @@ export function renewPetLicense(
 ): PetApplication[] {
   ensureSeeded();
   const all = loadJson<PetApplication[]>(STORAGE_KEYS.PETS, SEED_PETS).map(normalizePet);
-  const updated = all.map((p) =>
-    p.id === petId
-      ? {
-          ...p,
-          isArvAdministered: 'Yes' as const,
-          arvDate: payload.arvDate,
-          vetDoctorName: payload.vetDoctorName.trim() || p.vetDoctorName,
-          vetCouncilNumber: payload.vetCouncilNumber.trim() || p.vetCouncilNumber,
-          status: 'Pending Verification' as const,
-          renewalCount: (p.renewalCount ?? 0) + 1,
-          reviewNote: `Annual renewal #${(p.renewalCount ?? 0) + 1} submitted for veterinary verification.`,
-          attachments: {
-            ...p.attachments,
-            rabiesCert: payload.rabiesCert ?? p.attachments.rabiesCert,
-          },
-        }
-      : p,
-  );
+  const updated = all.map((p) => {
+    if (p.id !== petId) return p;
+    if (p.lifecycleStatus === 'Deceased') return p;
+    if (p.status === 'Approved' && (p.lifecycleStatus !== 'Active' || p.pendingTransfer)) return p;
+    const isResubmission = p.status === 'Action Needed';
+    const nextRenewalCount = isResubmission ? (p.renewalCount ?? 0) : (p.renewalCount ?? 0) + 1;
+    return {
+      ...p,
+      isArvAdministered: 'Yes' as const,
+      arvDate: payload.arvDate,
+      vetDoctorName: payload.vetDoctorName.trim() || p.vetDoctorName,
+      vetCouncilNumber: payload.vetCouncilNumber.trim() || p.vetCouncilNumber,
+      status: 'Pending Verification' as const,
+      renewalCount: nextRenewalCount,
+      reviewNote: isResubmission
+        ? 'Corrected application & vaccination certificate resubmitted for veterinary verification.'
+        : `Annual renewal #${nextRenewalCount} submitted for veterinary verification.`,
+      attachments: {
+        ...p.attachments,
+        rabiesCert: payload.rabiesCert ?? p.attachments.rabiesCert,
+      },
+    };
+  });
   saveJson(STORAGE_KEYS.PETS, updated);
   return updated;
 }
@@ -521,14 +528,40 @@ export function updatePetLifecycle(
   petId: string,
   lifecycleStatus: PetLifecycleStatus,
   lifecycleNote: string,
-): PetApplication[] {
+): { ok: true; pets: PetApplication[]; pet: PetApplication } | { ok: false; error: string } {
   ensureSeeded();
   const all = loadJson<PetApplication[]>(STORAGE_KEYS.PETS, SEED_PETS).map(normalizePet);
-  const updated = all.map((p) =>
-    p.id === petId ? { ...p, lifecycleStatus, lifecycleNote: lifecycleNote.trim() } : p,
-  );
+  const target = all.find((p) => p.id === petId);
+  if (!target) {
+    return { ok: false, error: 'Pet record not found.' };
+  }
+  if (target.lifecycleStatus === 'Deceased') {
+    return {
+      ok: false,
+      error: 'A pet marked as Deceased is permanently closed and cannot be reactivated.',
+    };
+  }
+  const trimmedNote = lifecycleNote.trim();
+  const shouldCancelTransfer =
+    (lifecycleStatus === 'Deceased' || lifecycleStatus === 'Lost') && Boolean(target.pendingTransfer);
+  let updatedTarget = target;
+  const updated = all.map((p) => {
+    if (p.id !== petId) return p;
+    updatedTarget = {
+      ...p,
+      lifecycleStatus,
+      lifecycleNote: trimmedNote,
+      pendingTransfer: shouldCancelTransfer ? null : p.pendingTransfer,
+      ...(shouldCancelTransfer
+        ? {
+            reviewNote: `Pending ownership transfer automatically cancelled because pet was marked ${lifecycleStatus}.`,
+          }
+        : {}),
+    };
+    return updatedTarget;
+  });
   saveJson(STORAGE_KEYS.PETS, updated);
-  return updated;
+  return { ok: true, pets: updated, pet: updatedTarget };
 }
 
 export function findPetOwnerByMobile(mobileNumber: string): UserAccount | null {

@@ -28,7 +28,11 @@ interface PetDetailsViewProps {
   pets: PetApplication[];
   mode: 'owner' | 'reviewer';
   onAddNew?: () => void;
-  onReview?: (petId: string, status: 'Approved' | 'Action Needed', note: string) => void;
+  onReview?: (
+    petId: string,
+    status: 'Approved' | 'Action Needed',
+    note: string,
+  ) => void | Promise<{ ok: boolean; message?: string; error?: string }>;
   onRenew?: (
     petId: string,
     payload: {
@@ -42,14 +46,18 @@ interface PetDetailsViewProps {
     petId: string,
     lifecycleStatus: PetLifecycleStatus,
     lifecycleNote: string,
-  ) => void;
+  ) => void | Promise<{ ok: boolean; message?: string; error?: string }>;
   onRequestTransfer?: (
     petId: string,
     toOwnerMobile: string,
     reason: string,
     nocDocument: AttachmentFile | null,
   ) => { ok: true } | { ok: false; error: string };
-  onResolveTransfer?: (petId: string, decision: 'approve' | 'reject', note?: string) => void;
+  onResolveTransfer?: (
+    petId: string,
+    decision: 'approve' | 'reject',
+    note?: string,
+  ) => void | Promise<{ ok: boolean; message?: string; error?: string }>;
 }
 
 export function PetDetailsView({
@@ -69,6 +77,11 @@ export function PetDetailsView({
   const [lifecyclePet, setLifecyclePet] = useState<PetApplication | null>(null);
   const [transferringPet, setTransferringPet] = useState<PetApplication | null>(null);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [busyPetId, setBusyPetId] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [zoneFilter, setZoneFilter] = useState<string>('ALL');
@@ -95,6 +108,9 @@ export function PetDetailsView({
   // Lifecycle form state
   const [nextLifecycle, setNextLifecycle] = useState<PetLifecycleStatus>('Active');
   const [lifecycleNote, setLifecycleNote] = useState('');
+  const [confirmDeceased, setConfirmDeceased] = useState(false);
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  const [savingLifecycle, setSavingLifecycle] = useState(false);
 
   const openRenewModal = (pet: PetApplication) => {
     setRenewingPet(pet);
@@ -109,6 +125,8 @@ export function PetDetailsView({
     setLifecyclePet(pet);
     setNextLifecycle(pet.lifecycleStatus ?? 'Active');
     setLifecycleNote(pet.lifecycleNote ?? '');
+    setConfirmDeceased(false);
+    setLifecycleError(null);
   };
 
   const handleRenewFile = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -145,11 +163,35 @@ export function PetDetailsView({
     setRenewingPet(null);
   };
 
-  const handleLifecycleSubmit = (e: FormEvent) => {
+  const handleLifecycleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!lifecyclePet || !onUpdateLifecycle) return;
-    onUpdateLifecycle(lifecyclePet.id, nextLifecycle, lifecycleNote);
-    setLifecyclePet(null);
+    if (!lifecyclePet || !onUpdateLifecycle || savingLifecycle) return;
+    setLifecycleError(null);
+    if (nextLifecycle === 'Deceased') {
+      if (!lifecycleNote.trim()) {
+        setLifecycleError('Please enter the date or brief remark when reporting a pet as Deceased.');
+        return;
+      }
+      if (!confirmDeceased) {
+        setLifecycleError('Please confirm that marking this pet Deceased permanently closes its license.');
+        return;
+      }
+    }
+    setSavingLifecycle(true);
+    try {
+      const res = await onUpdateLifecycle(lifecyclePet.id, nextLifecycle, lifecycleNote);
+      if (res && !res.ok) {
+        setLifecycleError(res.error || 'Could not update pet status.');
+        return;
+      }
+      setActionFeedback({
+        type: 'success',
+        text: res?.message || `Updated "${lifecyclePet.petName}" status to ${nextLifecycle}.`,
+      });
+      setLifecyclePet(null);
+    } finally {
+      setSavingLifecycle(false);
+    }
   };
 
   const openTransferModal = (pet: PetApplication) => {
@@ -194,6 +236,54 @@ export function PetDetailsView({
     setTransferringPet(null);
   };
 
+  const handleReviewAction = async (
+    petId: string,
+    status: 'Approved' | 'Action Needed',
+    note: string,
+  ) => {
+    if (!onReview || busyPetId) return;
+    setBusyPetId(petId);
+    setActionFeedback(null);
+    try {
+      const res = await onReview(petId, status, note);
+      if (res && !res.ok) {
+        setActionFeedback({ type: 'error', text: res.error || 'Action failed.' });
+      } else {
+        setReviewNotes((prev) => ({ ...prev, [petId]: '' }));
+        setActionFeedback({
+          type: 'success',
+          text: res?.message || `Application marked as ${status}.`,
+        });
+      }
+    } finally {
+      setBusyPetId(null);
+    }
+  };
+
+  const handleResolveTransferAction = async (
+    petId: string,
+    decision: 'approve' | 'reject',
+    note?: string,
+  ) => {
+    if (!onResolveTransfer || busyPetId) return;
+    setBusyPetId(petId);
+    setActionFeedback(null);
+    try {
+      const res = await onResolveTransfer(petId, decision, note);
+      if (res && !res.ok) {
+        setActionFeedback({ type: 'error', text: res.error || 'Transfer action failed.' });
+      } else {
+        setReviewNotes((prev) => ({ ...prev, [petId]: '' }));
+        setActionFeedback({
+          type: 'success',
+          text: res?.message || 'Ownership transfer processed.',
+        });
+      }
+    } finally {
+      setBusyPetId(null);
+    }
+  };
+
   const approvedCount = pets.filter((p) => p.status === 'Approved').length;
   const pendingCount = pets.filter((p) => p.status === 'Pending Verification').length;
   const actionCount = pets.filter((p) => p.status === 'Action Needed').length;
@@ -201,9 +291,13 @@ export function PetDetailsView({
   const filteredPets = pets.filter((p) => {
     if (zoneFilter !== 'ALL' && p.zone !== zoneFilter) return false;
     if (statusFilter === 'Lost' && p.lifecycleStatus !== 'Lost') return false;
+    if (statusFilter === 'Deceased' && p.lifecycleStatus !== 'Deceased') return false;
+    if (statusFilter === 'Transfer Pending' && !p.pendingTransfer) return false;
     if (
       statusFilter !== 'ALL' &&
       statusFilter !== 'Lost' &&
+      statusFilter !== 'Deceased' &&
+      statusFilter !== 'Transfer Pending' &&
       p.status !== statusFilter
     ) {
       return false;
@@ -303,10 +397,12 @@ export function PetDetailsView({
             <option value="Pending Verification">Pending Verification</option>
             <option value="Approved">Approved</option>
             <option value="Action Needed">Action Needed</option>
+            <option value="Transfer Pending">Transfer Pending</option>
             <option value="Lost">Marked Lost</option>
+            <option value="Deceased">Deceased</option>
           </select>
 
-          {user.role === 'Admin' && (
+          {(user.role === 'Admin' || user.role === 'Official') && (
             <select
               className="select"
               style={{ width: 'auto', minWidth: 165 }}
@@ -326,6 +422,31 @@ export function PetDetailsView({
       )}
 
       {/* Applications List */}
+      {actionFeedback && (
+        <div
+          className={`alert ${actionFeedback.type === 'success' ? 'alert-success' : 'alert-error'}`}
+          role={actionFeedback.type === 'error' ? 'alert' : 'status'}
+          style={{ justifyContent: 'space-between', alignItems: 'center' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {actionFeedback.type === 'success' ? (
+              <CheckCircle2 size={17} style={{ flexShrink: 0 }} />
+            ) : (
+              <AlertCircle size={17} style={{ flexShrink: 0 }} />
+            )}
+            <span>{actionFeedback.text}</span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setActionFeedback(null)}
+            aria-label="Dismiss notification"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
       {filteredPets.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', padding: '42px 24px' }}>
           <div className="section-icon" style={{ margin: '0 auto 12px', width: 48, height: 48 }}>
@@ -400,8 +521,10 @@ export function PetDetailsView({
                     </button>
                   )}
                   {mode === 'owner' &&
-                    (pet.status === 'Approved' || pet.status === 'Action Needed') &&
-                    pet.lifecycleStatus !== 'Deceased' &&
+                    ((pet.status === 'Approved' &&
+                      pet.lifecycleStatus === 'Active' &&
+                      !pet.pendingTransfer) ||
+                      (pet.status === 'Action Needed' && pet.lifecycleStatus !== 'Deceased')) &&
                     onRenew && (
                       <button
                         type="button"
@@ -409,7 +532,7 @@ export function PetDetailsView({
                         onClick={() => openRenewModal(pet)}
                       >
                         <RefreshCw size={14} />{' '}
-                        {pet.status === 'Action Needed' ? 'Resubmit Renewal' : 'Renew License'}
+                        {pet.status === 'Action Needed' ? 'Resubmit Application' : 'Renew License'}
                       </button>
                     )}
                   {mode === 'owner' &&
@@ -425,7 +548,7 @@ export function PetDetailsView({
                         <ArrowRightLeft size={14} /> Transfer Ownership
                       </button>
                     )}
-                  {onUpdateLifecycle && (
+                  {onUpdateLifecycle && pet.lifecycleStatus !== 'Deceased' && (
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
@@ -436,6 +559,8 @@ export function PetDetailsView({
                   )}
                 </div>
               </div>
+
+              {mode === 'owner' && <ApplicationProgressBar pet={pet} />}
 
               <div className="form-grid form-grid--3" style={{ marginTop: 14, fontSize: 13.5 }}>
                 <div>
@@ -518,17 +643,20 @@ export function PetDetailsView({
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
+                        disabled={busyPetId === pet.id}
                         onClick={() =>
-                          onResolveTransfer(pet.id, 'approve', reviewNotes[pet.id])
+                          void handleResolveTransferAction(pet.id, 'approve', reviewNotes[pet.id])
                         }
                       >
-                        <CheckCircle2 size={15} /> Approve Transfer
+                        <CheckCircle2 size={15} />{' '}
+                        {busyPetId === pet.id ? 'Processing...' : 'Approve Transfer'}
                       </button>
                       <button
                         type="button"
                         className="btn btn-danger-outline btn-sm"
+                        disabled={busyPetId === pet.id}
                         onClick={() =>
-                          onResolveTransfer(pet.id, 'reject', reviewNotes[pet.id])
+                          void handleResolveTransferAction(pet.id, 'reject', reviewNotes[pet.id])
                         }
                       >
                         <XCircle size={15} /> Reject Transfer
@@ -547,7 +675,18 @@ export function PetDetailsView({
                 </div>
               )}
 
-              {mode === 'reviewer' && onReview && (
+              {mode === 'reviewer' && onReview && pet.lifecycleStatus === 'Deceased' && (
+                <div className="alert alert-error" style={{ marginTop: 14 }}>
+                  <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>
+                    <strong>Record Closed (Deceased):</strong> This pet has been marked Deceased
+                    {pet.lifecycleNote ? ` (${pet.lifecycleNote})` : ''}. No new license or transfer
+                    can be approved.
+                  </span>
+                </div>
+              )}
+
+              {mode === 'reviewer' && onReview && pet.lifecycleStatus !== 'Deceased' && (
                 <div
                   style={{
                     marginTop: 16,
@@ -573,8 +712,9 @@ export function PetDetailsView({
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
+                      disabled={busyPetId === pet.id}
                       onClick={() =>
-                        onReview(
+                        void handleReviewAction(
                           pet.id,
                           'Approved',
                           reviewNotes[pet.id]?.trim() ||
@@ -582,15 +722,17 @@ export function PetDetailsView({
                         )
                       }
                     >
-                      <CheckCircle2 size={15} /> Approve License
+                      <CheckCircle2 size={15} />{' '}
+                      {busyPetId === pet.id ? 'Approving & Issuing License...' : 'Approve License'}
                     </button>
                   )}
                   {pet.status !== 'Action Needed' && (
                     <button
                       type="button"
                       className="btn btn-danger-outline btn-sm"
+                      disabled={busyPetId === pet.id}
                       onClick={() =>
-                        onReview(
+                        void handleReviewAction(
                           pet.id,
                           'Action Needed',
                           reviewNotes[pet.id]?.trim() || 'Please re-verify vaccination certificate.',
@@ -924,7 +1066,9 @@ export function PetDetailsView({
               }}
             >
               <h2 id="renew-title" style={{ fontSize: 18 }}>
-                Renew Annual License — {renewingPet.petName}
+                {renewingPet.status === 'Action Needed'
+                  ? `Resubmit Application — ${renewingPet.petName}`
+                  : `Renew Annual License — ${renewingPet.petName}`}
               </h2>
               <button
                 type="button"
@@ -1001,7 +1145,10 @@ export function PetDetailsView({
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary">
-                  <RefreshCw size={15} /> Submit Renewal for Verification
+                  <RefreshCw size={15} />{' '}
+                  {renewingPet.status === 'Action Needed'
+                    ? 'Submit Corrected Application'
+                    : 'Submit Renewal for Verification'}
                 </button>
               </div>
             </form>
@@ -1040,6 +1187,13 @@ export function PetDetailsView({
               </button>
             </div>
 
+            {lifecycleError && (
+              <div className="alert alert-error" role="alert" style={{ marginBottom: 14 }}>
+                <AlertCircle size={18} style={{ flexShrink: 0 }} />
+                <span>{lifecycleError}</span>
+              </div>
+            )}
+
             <form className="form-stack" onSubmit={handleLifecycleSubmit}>
               <div className="field">
                 <label htmlFor="lifecycle-select">
@@ -1049,36 +1203,91 @@ export function PetDetailsView({
                   id="lifecycle-select"
                   className="select"
                   value={nextLifecycle}
-                  onChange={(e) => setNextLifecycle(e.target.value as PetLifecycleStatus)}
+                  onChange={(e) => {
+                    setNextLifecycle(e.target.value as PetLifecycleStatus);
+                    setLifecycleError(null);
+                  }}
                 >
                   <option value="Active">Active (செயலில் உள்ளது)</option>
                   <option value="Lost">Lost / Missing (காணாமல் போனது)</option>
-                  <option value="Deceased">Deceased (இறந்தது)</option>
+                  <option value="Deceased">Deceased — Permanent Closure (இறந்தது)</option>
                 </select>
               </div>
 
+              {nextLifecycle === 'Lost' && (
+                <div className="alert alert-warning">
+                  <AlertTriangle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>
+                    Marking a pet <strong>Lost</strong> cancels any pending ownership transfer and
+                    suspends renewals until the pet is recovered and marked Active again.
+                  </span>
+                </div>
+              )}
+
+              {nextLifecycle === 'Deceased' && (
+                <div className="alert alert-error">
+                  <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>
+                    <strong>Permanent Action:</strong> Marking a pet <strong>Deceased</strong>{' '}
+                    permanently closes this registration, cancels any pending transfer, and revokes
+                    the active municipal license. It cannot be undone.
+                  </span>
+                </div>
+              )}
+
               <div className="field">
-                <label htmlFor="lifecycle-note">Details / Remarks (Optional)</label>
+                <label htmlFor="lifecycle-note">
+                  Details / Remarks {nextLifecycle === 'Deceased' ? '*' : '(Optional)'}
+                </label>
                 <input
                   id="lifecycle-note"
                   type="text"
                   className="input"
-                  placeholder="e.g. Date or last seen locality"
+                  placeholder={
+                    nextLifecycle === 'Deceased'
+                      ? 'e.g. Date of passing and brief remark (required)'
+                      : 'e.g. Date or last seen locality'
+                  }
                   value={lifecycleNote}
                   onChange={(e) => setLifecycleNote(e.target.value)}
+                  required={nextLifecycle === 'Deceased'}
                 />
               </div>
+
+              {nextLifecycle === 'Deceased' && (
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 8,
+                    fontSize: 13,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={confirmDeceased}
+                    onChange={(e) => setConfirmDeceased(e.target.checked)}
+                    style={{ width: 16, height: 16, marginTop: 2 }}
+                  />
+                  <span>
+                    I confirm this pet is deceased and understand this record will be permanently
+                    closed.
+                  </span>
+                </label>
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
                 <button
                   type="button"
                   className="btn btn-secondary"
+                  disabled={savingLifecycle}
                   onClick={() => setLifecyclePet(null)}
                 >
                   Cancel
                 </button>
-                <button type="submit" className="btn btn-primary">
-                  Save Status
+                <button type="submit" className="btn btn-primary" disabled={savingLifecycle}>
+                  {savingLifecycle ? 'Saving...' : 'Save Status'}
                 </button>
               </div>
             </form>
@@ -1241,6 +1450,117 @@ export function PetDetailsView({
           onClose={() => setSelectedLicense(null)}
         />
       )}
+    </div>
+  );
+}
+
+function ApplicationProgressBar({ pet }: { pet: PetApplication }) {
+  const isDeceased = pet.lifecycleStatus === 'Deceased';
+  const isLost = pet.lifecycleStatus === 'Lost';
+  const isApproved = pet.status === 'Approved';
+  const isActionNeeded = pet.status === 'Action Needed';
+  const hasTransfer = Boolean(pet.pendingTransfer);
+
+  const progressPct = isDeceased ? 100 : isApproved ? 100 : isActionNeeded ? 65 : 50;
+  const toneClass = isDeceased
+    ? 'is-closed'
+    : isLost || isActionNeeded
+      ? 'is-action'
+      : isApproved
+        ? 'is-approved'
+        : 'is-pending';
+
+  const statusHeadline = isDeceased
+    ? 'Record Closed — Pet Reported Deceased'
+    : isLost
+      ? 'Alert — Pet Reported Lost / Missing'
+      : hasTransfer
+        ? 'Approved — Ownership Transfer Pending Municipal Approval'
+        : isApproved
+          ? 'Approved — Official Digital License Ready'
+          : isActionNeeded
+            ? 'Action Needed — Please Review Officer Remarks'
+            : 'Under Veterinary Officer Verification';
+
+  const steps: Array<{
+    label: string;
+    sub: string;
+    state: 'done' | 'active' | 'warning' | 'upcoming';
+  }> = [
+    {
+      label: 'Application Submitted',
+      sub: pet.submittedAt.slice(0, 10),
+      state: 'done',
+    },
+    {
+      label: 'Documents & ARV',
+      sub: pet.isArvAdministered === 'Yes' ? 'ARV & Proofs Uploaded' : 'Records Attached',
+      state: 'done',
+    },
+    {
+      label: 'Veterinary Review',
+      sub: isDeceased
+        ? 'Record Closed'
+        : isApproved
+          ? 'Verified'
+          : isActionNeeded
+            ? 'Correction Required'
+            : 'In Review Queue',
+      state: isDeceased
+        ? 'warning'
+        : isApproved
+          ? 'done'
+          : isActionNeeded
+            ? 'warning'
+            : 'active',
+    },
+    {
+      label: isDeceased ? 'License Closed' : isLost ? 'License Suspended' : 'License Issued',
+      sub: isDeceased
+        ? pet.lifecycleNote || 'Deceased'
+        : isLost
+          ? pet.lifecycleNote || 'Reported Lost'
+          : isApproved
+            ? `Valid until ${pet.validUntil}`
+            : 'Pending Approval',
+      state: isDeceased || isLost ? 'warning' : isApproved ? 'done' : 'upcoming',
+    },
+  ];
+
+  return (
+    <div className={`app-progress-box ${toneClass}`} aria-label="Application status progress">
+      <div className="app-progress-header">
+        <span className="app-progress-title">{statusHeadline}</span>
+        <span className="app-progress-pct">{progressPct}%</span>
+      </div>
+      <div
+        className="app-progress-track"
+        role="progressbar"
+        aria-valuenow={progressPct}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div className="app-progress-fill" style={{ width: `${progressPct}%` }} />
+      </div>
+      <div className="app-progress-steps">
+        {steps.map((step, idx) => (
+          <div key={step.label} className={`app-progress-step step--${step.state}`}>
+            <span className="app-progress-dot" aria-hidden="true">
+              {step.state === 'done' ? (
+                <CheckCircle2 size={13} />
+              ) : step.state === 'warning' ? (
+                <AlertTriangle size={12} />
+              ) : (
+                idx + 1
+              )}
+            </span>
+            <div className="app-progress-step-text">
+              <strong>{step.label}</strong>
+              <span>{step.sub}</span>
+            </div>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

@@ -217,12 +217,14 @@ export function PetRegisterForm({ ownerId, onSubmitBatch }: PetRegisterFormProps
     const err = validateDraft(draft);
     if (err) {
       setError(err);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     const resolved = resolveDraft(draft);
     const dupErr = checkDuplicateAgainstExistingAndStaged(resolved);
     if (dupErr) {
       setError(dupErr);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     const tempRef = `Pending #${staged.length + 1}`;
@@ -231,6 +233,7 @@ export function PetRegisterForm({ ownerId, onSubmitBatch }: PetRegisterFormProps
     setNotice(
       `"${resolved.petName}" added to your submission list. Add another pet or click Confirm and Upload below.`,
     );
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleClear = () => {
@@ -1028,6 +1031,13 @@ export function PetRegisterForm({ ownerId, onSubmitBatch }: PetRegisterFormProps
             submitted applications cannot be edited.
           </span>
         </div>
+
+        {error && (
+          <div className="alert alert-error" role="alert" style={{ marginBottom: 14 }}>
+            <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>{error}</span>
+          </div>
+        )}
 
         <button type="button" className="btn btn-primary btn-full" onClick={handleFinalSubmit}>
           <CheckCircle2 size={18} />

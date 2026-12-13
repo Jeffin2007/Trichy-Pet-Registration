@@ -37,7 +37,7 @@ interface AuthViewsProps {
   onLangChange: (lang: Language) => void;
   onNavigate: (view: AuthView) => void;
   onOpenSop: () => void;
-  onAuthenticated: (user: UserAccount) => void;
+  onAuthenticated: (user: UserAccount) => void | Promise<void>;
 }
 
 const onlyDigits = (val: string, max: number) => val.replace(/\D/g, '').slice(0, max);
@@ -50,6 +50,22 @@ export function AuthViews({
   onOpenSop,
   onAuthenticated,
 }: AuthViewsProps) {
+  const [postRegisterNotice, setPostRegisterNotice] = useState<{
+    mobile: string;
+    message: string;
+  } | null>(null);
+
+  const handleAccountCreated = (registeredMobile: string) => {
+    setPostRegisterNotice({
+      mobile: registeredMobile,
+      message:
+        lang === 'en'
+          ? 'Account created successfully! Please sign in with your registered mobile number and 6-digit PIN.'
+          : 'கணக்கு வெற்றிகரமாக உருவாக்கப்பட்டது! உங்கள் மொபைல் எண் மற்றும் 6 இலக்க பின் எண்ணுடன் உள்நுழையவும்.',
+    });
+    onNavigate('login');
+    window.scrollTo(0, 0);
+  };
   return (
     <div className="auth-shell">
       <aside className="auth-brand-panel">
@@ -157,7 +173,14 @@ export function AuthViews({
         {view === 'login' && (
           <LoginCard
             lang={lang}
-            onNavigate={onNavigate}
+            initialMobile={postRegisterNotice?.mobile}
+            successNotice={postRegisterNotice?.message ?? null}
+            onClearNotice={() => setPostRegisterNotice(null)}
+            onNavigate={(next) => {
+              setPostRegisterNotice(null);
+              onNavigate(next);
+              window.scrollTo(0, 0);
+            }}
             onOpenSop={onOpenSop}
             onAuthenticated={onAuthenticated}
           />
@@ -165,12 +188,21 @@ export function AuthViews({
         {view === 'register' && (
           <RegisterCard
             lang={lang}
-            onNavigate={onNavigate}
-            onAuthenticated={onAuthenticated}
+            onNavigate={(next) => {
+              onNavigate(next);
+              window.scrollTo(0, 0);
+            }}
+            onRegistered={handleAccountCreated}
           />
         )}
         {view === 'forgot-pin' && (
-          <ForgotPinCard lang={lang} onNavigate={onNavigate} />
+          <ForgotPinCard
+            lang={lang}
+            onNavigate={(next) => {
+              onNavigate(next);
+              window.scrollTo(0, 0);
+            }}
+          />
         )}
       </main>
     </div>
@@ -179,23 +211,31 @@ export function AuthViews({
 
 function LoginCard({
   lang,
+  initialMobile,
+  successNotice,
+  onClearNotice,
   onNavigate,
   onOpenSop,
   onAuthenticated,
 }: {
   lang: Language;
+  initialMobile?: string;
+  successNotice: string | null;
+  onClearNotice: () => void;
   onNavigate: (view: AuthView) => void;
   onOpenSop: () => void;
-  onAuthenticated: (user: UserAccount) => void;
+  onAuthenticated: (user: UserAccount) => void | Promise<void>;
 }) {
   const [role, setRole] = useState<UserRole>('Pet Owner');
-  const [mobile, setMobile] = useState('');
+  const [mobile, setMobile] = useState(initialMobile ?? '');
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (signingIn) return;
     setError(null);
     if (mobile.length !== 10) {
       setError('Mobile number must be exactly 10 digits.');
@@ -210,7 +250,13 @@ function LoginCard({
       setError(res.error);
       return;
     }
-    onAuthenticated(res.user);
+    setSigningIn(true);
+    try {
+      onClearNotice();
+      await onAuthenticated(res.user);
+    } finally {
+      setSigningIn(false);
+    }
   };
 
   const fillDemo = (demoRole: UserRole, demoMobile: string, demoPin: string) => {
@@ -232,6 +278,13 @@ function LoginCard({
             : 'உங்கள் பயனர் வகையைத் தேர்ந்தெடுத்து மொபைல் எண் மற்றும் 6 இலக்க பின் எண்ணை உள்ளிடவும்.'}
         </p>
       </div>
+
+      {successNotice && (
+        <div className="alert alert-success" role="status" style={{ marginBottom: 16 }}>
+          <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>{successNotice}</span>
+        </div>
+      )}
 
       {error && (
         <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
@@ -369,8 +422,16 @@ function LoginCard({
           </button>
         </div>
 
-        <button type="submit" className="btn btn-primary btn-full">
-          <span>{lang === 'en' ? 'Sign In' : 'உள்நுழைக'}</span>
+        <button type="submit" className="btn btn-primary btn-full" disabled={signingIn}>
+          <span>
+            {signingIn
+              ? lang === 'en'
+                ? 'Signing in...'
+                : 'உள்நுழைகிறது...'
+              : lang === 'en'
+                ? 'Sign In'
+                : 'உள்நுழைக'}
+          </span>
           <ArrowRight size={17} />
         </button>
       </form>
@@ -420,11 +481,11 @@ function LoginCard({
 function RegisterCard({
   lang,
   onNavigate,
-  onAuthenticated,
+  onRegistered,
 }: {
   lang: Language;
   onNavigate: (view: AuthView) => void;
-  onAuthenticated: (user: UserAccount) => void;
+  onRegistered: (mobileNumber: string) => void;
 }) {
   const [title, setTitle] = useState<'Mr' | 'Mrs' | 'Miss' | ''>('');
   const [ownerName, setOwnerName] = useState('');
@@ -531,7 +592,7 @@ function RegisterCard({
       setError(res.error);
       return;
     }
-    onAuthenticated(res.user);
+    onRegistered(res.user.mobileNumber);
   };
 
   return (

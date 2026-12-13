@@ -22,6 +22,7 @@ import {
   loginBackendSession,
   logoutBackendSession,
   renewOfficialLicence,
+  updateOfficialLicenceStatus,
 } from './services/licenceApi';
 import type {
   AttachmentFile,
@@ -62,16 +63,17 @@ export function App() {
     return existing ? getPetApplications(existing) : [];
   });
 
-  // Establish verified backend HttpOnly session cookie whenever a user is signed in
+  // Restore verified backend HttpOnly session cookie when loading an existing saved session
   useEffect(() => {
-    if (user) {
+    const existing = getSession();
+    if (existing) {
       void loginBackendSession({
-        mobileNumber: user.mobileNumber,
-        pin: user.pin,
-        role: user.role,
+        mobileNumber: existing.mobileNumber,
+        pin: existing.pin,
+        role: existing.role,
       });
     }
-  }, [user]);
+  }, []);
 
   // Keep pet list synced across browser tabs (e.g., Pet Owner in tab 1, Official in tab 2)
   useEffect(() => {
@@ -85,10 +87,23 @@ export function App() {
     };
   }, [user]);
 
-  const handleAuthenticated = (loggedInUser: UserAccount) => {
-    setUser(loggedInUser);
+  const handleAuthenticated = async (loggedInUser: UserAccount) => {
+    // Establish backend HttpOnly session cookie BEFORE rendering the dashboard
+    // so immediate licence/approval API calls never hit 401 UNAUTHENTICATED.
+    await loginBackendSession({
+      mobileNumber: loggedInUser.mobileNumber,
+      pin: loggedInUser.pin,
+      role: loggedInUser.role,
+    });
     setPets(getPetApplications(loggedInUser));
     setActiveTab(getDefaultTab(loggedInUser));
+    setUser(loggedInUser);
+    window.scrollTo(0, 0);
+  };
+
+  const handleTabChange = (nextTab: DashboardTab) => {
+    setActiveTab(nextTab);
+    window.scrollTo(0, 0);
   };
 
   const handleLogout = () => {
@@ -97,6 +112,7 @@ export function App() {
     setUser(null);
     setPets([]);
     setAuthView('login');
+    window.scrollTo(0, 0);
   };
 
   const handleSubmitBatch: Parameters<typeof DashboardShell>[0]['onSubmitBatch'] = (stagedPets) => {
@@ -105,46 +121,71 @@ export function App() {
     if (!res.ok) return res;
     setPets(getPetApplications(user));
     setActiveTab('pet-details');
+    window.scrollTo(0, 0);
     return { ok: true };
   };
 
-  const handleReviewPet = (
+  const handleReviewPet = async (
     petId: string,
     status: 'Approved' | 'Action Needed',
     note: string,
-  ) => {
-    if (!user) return;
+  ): Promise<{ ok: boolean; message?: string; error?: string }> => {
+    if (!user) return { ok: false, error: 'Not signed in.' };
     const allUpdated = reviewPetApplication(petId, status, note);
     setPets(getPetApplications(user));
 
     if (status === 'Approved' && (user.role === 'Official' || user.role === 'Admin')) {
       const approvedPet = allUpdated.find((p) => p.id === petId);
       if (approvedPet) {
-        void (async () => {
-          try {
-            const existing = await fetchLicenceByRegistrationRef(approvedPet.referenceNo);
-            if (existing) {
-              await renewOfficialLicence({
-                licenceId: existing.licenceId,
-                actor: user,
-                reason: note || 'Approved annual renewal',
-                newExpiryDateIso: approvedPet.validUntil
-                  ? `${approvedPet.validUntil}T23:59:59Z`
-                  : undefined,
-              });
-            } else {
-              await issueOfficialLicence({
-                pet: approvedPet,
-                actor: user,
-                approvalNote: note,
-              });
-            }
-          } catch (err) {
-            console.error('[Licence Issuance Error]', err);
+        try {
+          // Ensure backend session cookie is active before issuing
+          await loginBackendSession({
+            mobileNumber: user.mobileNumber,
+            pin: user.pin,
+            role: user.role,
+          });
+          const existing = await fetchLicenceByRegistrationRef(approvedPet.referenceNo);
+          if (existing) {
+            const renewed = await renewOfficialLicence({
+              licenceId: existing.licenceId,
+              actor: user,
+              reason: note || 'Approved annual renewal',
+              newExpiryDateIso: approvedPet.validUntil
+                ? `${approvedPet.validUntil}T23:59:59Z`
+                : undefined,
+            });
+            return {
+              ok: true,
+              message: `Approved "${approvedPet.petName}" and renewed official licence ${renewed.licenceNumber}.`,
+            };
+          } else {
+            const issued = await issueOfficialLicence({
+              pet: approvedPet,
+              actor: user,
+              approvalNote: note,
+            });
+            return {
+              ok: true,
+              message: `Approved "${approvedPet.petName}" and issued official licence ${issued.licenceNumber}.`,
+            };
           }
-        })();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Official PDF licence issuance failed.';
+          console.error('[Licence Issuance Error]', err);
+          return {
+            ok: false,
+            error: `Application marked Approved, but licence PDF issuance failed: ${msg}`,
+          };
+        }
       }
     }
+    return {
+      ok: true,
+      message:
+        status === 'Action Needed'
+          ? 'Application flagged as Action Needed. Citizen will see your remarks.'
+          : 'Application status updated.',
+    };
   };
 
   const handleRenewPet = (
@@ -161,14 +202,79 @@ export function App() {
     setPets(getPetApplications(user));
   };
 
-  const handleUpdateLifecycle = (
+  const handleUpdateLifecycle = async (
     petId: string,
     lifecycleStatus: PetLifecycleStatus,
     lifecycleNote: string,
-  ) => {
-    if (!user) return;
-    updatePetLifecycle(petId, lifecycleStatus, lifecycleNote);
+  ): Promise<{ ok: boolean; message?: string; error?: string }> => {
+    if (!user) return { ok: false, error: 'Not signed in.' };
+    const res = updatePetLifecycle(petId, lifecycleStatus, lifecycleNote);
+    if (!res.ok) return { ok: false, error: res.error };
     setPets(getPetApplications(user));
+
+    // When an authorised Official or Admin updates lifecycle on an approved pet,
+    // immediately mirror the status to the authoritative backend licence & QR verification register.
+    if (
+      (user.role === 'Official' || user.role === 'Admin') &&
+      res.pet.status === 'Approved'
+    ) {
+      try {
+        await loginBackendSession({
+          mobileNumber: user.mobileNumber,
+          pin: user.pin,
+          role: user.role,
+        });
+        const existing = await fetchLicenceByRegistrationRef(res.pet.referenceNo);
+        if (existing && existing.storedStatus !== 'REVOKED') {
+          const targetLicenceStatus =
+            lifecycleStatus === 'Deceased'
+              ? 'REVOKED'
+              : lifecycleStatus === 'Lost'
+                ? 'SUSPENDED'
+                : 'ACTIVE';
+          if (existing.storedStatus !== targetLicenceStatus) {
+            await updateOfficialLicenceStatus({
+              licenceId: existing.licenceId,
+              status: targetLicenceStatus,
+              reason:
+                lifecycleNote.trim() ||
+                (lifecycleStatus === 'Deceased'
+                  ? 'Pet reported deceased — licence permanently revoked'
+                  : lifecycleStatus === 'Lost'
+                    ? 'Pet reported lost/missing — licence suspended'
+                    : 'Pet recovered and marked active — licence reactivated'),
+              actor: user,
+            });
+            return {
+              ok: true,
+              message:
+                lifecycleStatus === 'Deceased'
+                  ? `Marked "${res.pet.petName}" as Deceased and permanently revoked licence ${existing.licenceNumber}.`
+                  : lifecycleStatus === 'Lost'
+                    ? `Marked "${res.pet.petName}" as Lost and suspended licence ${existing.licenceNumber}.`
+                    : `Marked "${res.pet.petName}" as Active and reactivated licence ${existing.licenceNumber}.`,
+            };
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to sync official licence status.';
+        console.error('[Lifecycle Licence Sync Error]', err);
+        return {
+          ok: false,
+          error: `Pet status updated to ${lifecycleStatus}, but official licence sync failed: ${msg}`,
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      message:
+        lifecycleStatus === 'Deceased'
+          ? `Pet "${res.pet.petName}" marked as Deceased. Record permanently closed.`
+          : lifecycleStatus === 'Lost'
+            ? `Pet "${res.pet.petName}" marked as Lost / Missing.`
+            : `Pet "${res.pet.petName}" status updated to Active.`,
+    };
   };
 
   const handleRequestTransfer = (
@@ -183,52 +289,63 @@ export function App() {
     return res;
   };
 
-  const handleResolveTransfer = (
+  const handleResolveTransfer = async (
     petId: string,
     decision: 'approve' | 'reject',
     note?: string,
-  ) => {
-    if (!user) return;
+  ): Promise<{ ok: boolean; message?: string; error?: string }> => {
+    if (!user) return { ok: false, error: 'Not signed in.' };
     const allUpdated = resolveOwnershipTransfer(petId, user, decision, note);
     setPets(getPetApplications(user));
 
     if (decision === 'approve' && (user.role === 'Official' || user.role === 'Admin')) {
       const transferredPet = allUpdated.find((p) => p.id === petId);
       if (transferredPet) {
-        void (async () => {
-          try {
-            const existing = await fetchLicenceByRegistrationRef(transferredPet.referenceNo);
-            if (existing) {
-              const newOwner = getAllUsers().find((u) => u.id === transferredPet.ownerId);
-              await amendOfficialLicence({
-                licenceId: existing.licenceId,
-                actor: user,
-                reason: note || `Ownership transfer approved to ${transferredPet.ownerName}`,
-                ownerUpdates: newOwner
-                  ? {
-                      ownerId: newOwner.id,
-                      fullName: `${newOwner.title}. ${newOwner.ownerName}`,
-                      doorNo: newOwner.address.doorNo,
-                      locality: newOwner.address.localityBuildingName,
-                      streetName: newOwner.address.streetName,
-                      zone: newOwner.address.zone,
-                      wardNo: newOwner.address.wardNo,
-                      pinCode: newOwner.address.pinCode,
-                    }
-                  : {
-                      ownerId: transferredPet.ownerId,
-                      fullName: transferredPet.ownerName,
-                      zone: transferredPet.zone,
-                      wardNo: transferredPet.wardNo,
-                    },
-              });
-            }
-          } catch (err) {
-            console.error('[Licence Transfer Amendment Error]', err);
+        try {
+          await loginBackendSession({
+            mobileNumber: user.mobileNumber,
+            pin: user.pin,
+            role: user.role,
+          });
+          const existing = await fetchLicenceByRegistrationRef(transferredPet.referenceNo);
+          if (existing) {
+            const newOwner = getAllUsers().find((u) => u.id === transferredPet.ownerId);
+            const amended = await amendOfficialLicence({
+              licenceId: existing.licenceId,
+              actor: user,
+              reason: note || `Ownership transfer approved to ${transferredPet.ownerName}`,
+              ownerUpdates: newOwner
+                ? {
+                    ownerId: newOwner.id,
+                    fullName: `${newOwner.title}. ${newOwner.ownerName}`,
+                    doorNo: newOwner.address.doorNo,
+                    locality: newOwner.address.localityBuildingName,
+                    streetName: newOwner.address.streetName,
+                    zone: newOwner.address.zone,
+                    wardNo: newOwner.address.wardNo,
+                    pinCode: newOwner.address.pinCode,
+                  }
+                : {
+                    ownerId: transferredPet.ownerId,
+                    fullName: transferredPet.ownerName,
+                    zone: transferredPet.zone,
+                    wardNo: transferredPet.wardNo,
+                  },
+            });
+            return {
+              ok: true,
+              message: `Ownership transfer approved and licence ${amended.licenceNumber} updated to v${amended.currentVersion}.`,
+            };
           }
-        })();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Licence amendment failed.';
+          console.error('[Licence Transfer Amendment Error]', err);
+          return { ok: false, error: `Transfer recorded, but licence PDF update failed: ${msg}` };
+        }
       }
+      return { ok: true, message: 'Ownership transfer approved.' };
     }
+    return { ok: true, message: 'Ownership transfer request rejected.' };
   };
 
   if (verifyParams) {
@@ -249,11 +366,12 @@ export function App() {
     <>
       {user ? (
         <DashboardShell
+          key={user.id}
           user={user}
           lang={lang}
           activeTab={activeTab}
           pets={pets}
-          onTabChange={setActiveTab}
+          onTabChange={handleTabChange}
           onOpenSop={() => setSopOpen(true)}
           onLogout={handleLogout}
           onSubmitBatch={handleSubmitBatch}

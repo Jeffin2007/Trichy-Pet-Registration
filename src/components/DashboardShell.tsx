@@ -34,7 +34,11 @@ interface DashboardShellProps {
   onOpenSop: () => void;
   onLogout: () => void;
   onSubmitBatch: Parameters<typeof PetRegisterForm>[0]['onSubmitBatch'];
-  onReviewPet: (petId: string, status: 'Approved' | 'Action Needed', note: string) => void;
+  onReviewPet: (
+    petId: string,
+    status: 'Approved' | 'Action Needed',
+    note: string,
+  ) => void | Promise<{ ok: boolean; message?: string; error?: string }>;
   onRenewPet: (
     petId: string,
     payload: {
@@ -48,14 +52,18 @@ interface DashboardShellProps {
     petId: string,
     lifecycleStatus: PetLifecycleStatus,
     lifecycleNote: string,
-  ) => void;
+  ) => void | Promise<{ ok: boolean; message?: string; error?: string }>;
   onRequestTransfer: (
     petId: string,
     toOwnerMobile: string,
     reason: string,
     nocDocument: AttachmentFile | null,
   ) => { ok: true } | { ok: false; error: string };
-  onResolveTransfer: (petId: string, decision: 'approve' | 'reject', note?: string) => void;
+  onResolveTransfer: (
+    petId: string,
+    decision: 'approve' | 'reject',
+    note?: string,
+  ) => void | Promise<{ ok: boolean; message?: string; error?: string }>;
 }
 
 export function DashboardShell({
@@ -100,7 +108,7 @@ export function DashboardShell({
       ? [
           {
             id: 'review-queue',
-            label: `Zone ${user.address.zone} Vet Queue`,
+            label: 'Vet Review Queue',
             shortLabel: 'Vet Queue',
             icon: ClipboardCheck,
             badge: pets.filter((p) => p.status === 'Pending Verification').length,
