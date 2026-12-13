@@ -6,8 +6,10 @@ import {
   Award,
   CheckCircle2,
   Clock,
+  Download,
   Eye,
   FileText,
+  Maximize2,
   PawPrint,
   Plus,
   RefreshCw,
@@ -15,6 +17,8 @@ import {
   ShieldCheck,
   X,
   XCircle,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { ZONES } from '../data/tcmcData';
 import { findPetOwnerByMobile, getAllUsers } from '../services/api';
@@ -73,6 +77,8 @@ export function PetDetailsView({
 }: PetDetailsViewProps) {
   const [selectedLicense, setSelectedLicense] = useState<PetApplication | null>(null);
   const [inspectingPet, setInspectingPet] = useState<PetApplication | null>(null);
+  const [viewingDoc, setViewingDoc] = useState<{ label: string; file: AttachmentFile } | null>(null);
+  const [docZoom, setDocZoom] = useState<number>(1);
   const [renewingPet, setRenewingPet] = useState<PetApplication | null>(null);
   const [lifecyclePet, setLifecyclePet] = useState<PetApplication | null>(null);
   const [transferringPet, setTransferringPet] = useState<PetApplication | null>(null);
@@ -1000,27 +1006,76 @@ export function PetDetailsView({
                       <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{label}</div>
                       {file ? (
                         file.type.startsWith('image/') ? (
-                          <a href={file.dataUrl} target="_blank" rel="noreferrer">
-                            <img
-                              src={file.dataUrl}
-                              alt={label}
-                              style={{
-                                width: '100%',
-                                maxHeight: 160,
-                                objectFit: 'cover',
-                                borderRadius: 8,
-                                border: '1px solid var(--border)',
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setViewingDoc({ label, file });
+                                setDocZoom(1);
                               }}
-                            />
-                          </a>
+                              style={{
+                                padding: 0,
+                                border: '1px solid var(--border)',
+                                borderRadius: 8,
+                                background: '#f5f7f8',
+                                cursor: 'zoom-in',
+                                overflow: 'hidden',
+                                display: 'block',
+                                width: '100%',
+                              }}
+                              aria-label={`View full size ${label}`}
+                            >
+                              <img
+                                src={file.dataUrl}
+                                alt={label}
+                                style={{
+                                  width: '100%',
+                                  height: 180,
+                                  objectFit: 'contain',
+                                  display: 'block',
+                                }}
+                              />
+                            </button>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => {
+                                  setViewingDoc({ label, file });
+                                  setDocZoom(1);
+                                }}
+                              >
+                                <Maximize2 size={13} /> View Full Photo
+                              </button>
+                              <a
+                                href={file.dataUrl}
+                                download={file.name}
+                                className="btn btn-ghost btn-sm"
+                              >
+                                <Download size={13} /> Download
+                              </a>
+                            </div>
+                          </div>
                         ) : (
-                          <a
-                            href={file.dataUrl}
-                            download={file.name}
-                            className="btn btn-secondary btn-sm"
-                          >
-                            <FileText size={14} /> Download {file.name}
-                          </a>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => {
+                                setViewingDoc({ label, file });
+                                setDocZoom(1);
+                              }}
+                            >
+                              <Maximize2 size={13} /> Preview PDF
+                            </button>
+                            <a
+                              href={file.dataUrl}
+                              download={file.name}
+                              className="btn btn-ghost btn-sm"
+                            >
+                              <FileText size={14} /> Download {file.name}
+                            </a>
+                          </div>
                         )
                       ) : (
                         <span style={{ fontSize: 12.5, color: 'var(--ink-500)' }}>
@@ -1442,7 +1497,137 @@ export function PetDetailsView({
         </div>
       )}
 
-      {/* Official PAdES Digitally Signed Pet Licence Modal */}
+      {/* Full-Resolution Uploaded Document / Photo Lightbox */}
+      {viewingDoc && (
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 1100 }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="doc-lightbox-title"
+          onClick={() => setViewingDoc(null)}
+        >
+          <div
+            className="modal-card"
+            style={{
+              maxWidth: '94vw',
+              width: 960,
+              maxHeight: '92vh',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 10,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div>
+                <h2 id="doc-lightbox-title" style={{ fontSize: 17 }}>
+                  {viewingDoc.label}
+                </h2>
+                <p style={{ fontSize: 12, color: 'var(--ink-500)', marginTop: 2 }}>
+                  {viewingDoc.file.name}
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {viewingDoc.file.type.startsWith('image/') && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setDocZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                      aria-label="Zoom out"
+                    >
+                      <ZoomOut size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setDocZoom(1)}
+                    >
+                      {Math.round(docZoom * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setDocZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}
+                      aria-label="Zoom in"
+                    >
+                      <ZoomIn size={14} />
+                    </button>
+                  </>
+                )}
+                <a
+                  href={viewingDoc.file.dataUrl}
+                  download={viewingDoc.file.name}
+                  className="btn btn-secondary btn-sm"
+                >
+                  <Download size={14} /> Download
+                </a>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => setViewingDoc(null)}
+                  aria-label="Close document preview"
+                >
+                  <X size={15} /> Close
+                </button>
+              </div>
+            </div>
+
+            <div
+              style={{
+                flex: 1,
+                overflow: 'auto',
+                background: '#111827',
+                borderRadius: 10,
+                padding: 16,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                minHeight: 360,
+                maxHeight: '76vh',
+              }}
+            >
+              {viewingDoc.file.type.startsWith('image/') ? (
+                <img
+                  src={viewingDoc.file.dataUrl}
+                  alt={viewingDoc.label}
+                  style={{
+                    maxWidth: docZoom === 1 ? '100%' : 'none',
+                    maxHeight: docZoom === 1 ? '72vh' : 'none',
+                    width: docZoom === 1 ? 'auto' : `${Math.round(docZoom * 100)}%`,
+                    objectFit: 'contain',
+                    borderRadius: 6,
+                    background: '#ffffff',
+                  }}
+                />
+              ) : (
+                <iframe
+                  title={viewingDoc.label}
+                  src={viewingDoc.file.dataUrl}
+                  style={{
+                    width: '100%',
+                    height: '72vh',
+                    border: 'none',
+                    borderRadius: 6,
+                    background: '#ffffff',
+                  }}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Official Municipal Pet Licence Modal */}
       {selectedLicense && (
         <LicenceCertificateModal
           pet={selectedLicense}

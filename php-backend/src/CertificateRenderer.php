@@ -154,7 +154,7 @@ final class CertificateRenderer
             . '.title .sub{font-size:8pt;letter-spacing:0.38em;color:#8A6A26;font-weight:700;margin-top:1mm}'
             . '.body{display:grid;grid-template-columns:46mm 1fr 72mm;gap:6mm;align-items:start}'
             . '.frame{width:46mm;height:54mm;border:0.5mm solid #0F2342;padding:1.2mm;background:#fff;outline:0.2mm solid #B08D3F;outline-offset:0.8mm}'
-            . '.pet-photo{width:100%;height:100%;object-fit:cover;display:block}'
+            . '.pet-photo{width:100%;height:100%;object-fit:contain;object-position:center;background:#FAF7EE;display:block}'
             . '.no-photo{width:100%;height:100%;display:flex;align-items:center;justify-content:center;text-align:center;font-size:7pt;font-weight:700;color:#0F2342;background:#f3eee1}'
             . '.sec{font-family:"Noto Serif",Georgia,serif;font-size:7.5pt;font-weight:700;letter-spacing:0.14em;color:#0F2342;border-bottom:0.3mm solid #0F2342;padding-bottom:0.8mm;margin-bottom:2mm}'
             . '.grid{display:grid;grid-template-columns:1fr 1fr;gap:1.6mm 4mm;margin-bottom:3mm}'

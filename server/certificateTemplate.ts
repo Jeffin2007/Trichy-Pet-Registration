@@ -418,7 +418,7 @@ body { background: ${IVORY}; color: ${NAVY_DEEP}; font-family: 'Noto Sans', 'Not
 .cap { font-size: 5.4pt; font-weight: 700; letter-spacing: 0.18em; color: ${GOLD_DARK}; text-align: center; }
 .frame { margin-top: 1.4mm; width: 47mm; height: 56mm; padding: 1.3mm; border: 0.5mm solid ${NAVY}; background: #fff;
   outline: 0.2mm solid ${GOLD}; outline-offset: 0.8mm; }
-.pet-photo { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pet-photo { width: 100%; height: 100%; object-fit: contain; object-position: center; background: #FAF7EE; display: block; }
 .no-photo { width: 100%; height: 100%; display: grid; place-items: center; text-align: center; font-size: 6.5pt;
   font-weight: 700; letter-spacing: 0.15em; color: ${NAVY}; background: repeating-linear-gradient(45deg, #f3eee1 0 1mm, #fbf8f0 1mm 2mm); }
 .photo-col .ref { margin-top: 2.8mm; text-align: center; font-size: 5.4pt; color: ${NAVY}; }
