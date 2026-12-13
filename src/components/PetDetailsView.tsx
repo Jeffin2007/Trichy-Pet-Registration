@@ -91,6 +91,7 @@ export function PetDetailsView({
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [zoneFilter, setZoneFilter] = useState<string>('ALL');
+  const [reviewerQueueTab, setReviewerQueueTab] = useState<'pending' | 'completed'>('pending');
 
   // Transfer Ownership form state
   const [transferMobile, setTransferMobile] = useState('');
@@ -294,7 +295,20 @@ export function PetDetailsView({
   const pendingCount = pets.filter((p) => p.status === 'Pending Verification').length;
   const actionCount = pets.filter((p) => p.status === 'Action Needed').length;
 
+  const isPendingQueueItem = (p: PetApplication) =>
+    p.lifecycleStatus !== 'Deceased' &&
+    (p.status === 'Pending Verification' ||
+      p.status === 'Action Needed' ||
+      Boolean(p.pendingTransfer));
+
+  const pendingQueueCount = pets.filter(isPendingQueueItem).length;
+  const completedQueueCount = pets.length - pendingQueueCount;
+
   const filteredPets = pets.filter((p) => {
+    if (mode === 'reviewer') {
+      if (reviewerQueueTab === 'pending' && !isPendingQueueItem(p)) return false;
+      if (reviewerQueueTab === 'completed' && isPendingQueueItem(p)) return false;
+    }
     if (zoneFilter !== 'ALL' && p.zone !== zoneFilter) return false;
     if (statusFilter === 'Lost' && p.lifecycleStatus !== 'Lost') return false;
     if (statusFilter === 'Deceased' && p.lifecycleStatus !== 'Deceased') return false;
@@ -368,6 +382,49 @@ export function PetDetailsView({
           </div>
         </div>
       </div>
+
+      {/* Reviewer Queue Tabs: Pending vs Completed */}
+      {mode === 'reviewer' && (
+        <div
+          role="tablist"
+          aria-label="Review queue filter"
+          style={{
+            display: 'inline-flex',
+            gap: 8,
+            padding: 6,
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--surface)',
+            border: '1px solid var(--border)',
+            alignSelf: 'flex-start',
+            flexWrap: 'wrap',
+          }}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={reviewerQueueTab === 'pending'}
+            className={`btn btn-sm ${reviewerQueueTab === 'pending' ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => {
+              setReviewerQueueTab('pending');
+              setStatusFilter('ALL');
+            }}
+          >
+            <Clock size={15} /> Pending Queue ({pendingQueueCount})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={reviewerQueueTab === 'completed'}
+            className={`btn btn-sm ${reviewerQueueTab === 'completed' ? 'btn-primary' : 'btn-ghost'}`}
+            onClick={() => {
+              setReviewerQueueTab('completed');
+              setStatusFilter('ALL');
+            }}
+          >
+            <CheckCircle2 size={15} /> Completed ({completedQueueCount})
+          </button>
+        </div>
+      )}
 
       {/* Search & Filter Bar */}
       {pets.length > 0 && (
