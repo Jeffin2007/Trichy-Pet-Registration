@@ -2,12 +2,37 @@ import type { AttachmentFile } from '../types';
 
 const MAX_RAW_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGE_DIM = 1024;
+const ALLOWED_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+]);
+
+const SAFE_DATA_URL_RE = /^data:(image\/(jpeg|jpg|png|webp)|application\/pdf);base64,[A-Za-z0-9+/=\s]+$/i;
+const SAFE_API_ATTACHMENT_RE = /^\/api\/attachments\/[A-Za-z0-9._~%-]+(\?download=1)?$/;
+
+/**
+ * Validates that an attachment URL is either a same-origin backend attachment endpoint
+ * or a safe base64 JPEG/PNG/WebP/PDF data URI (blocks javascript:, text/html, and SVG XSS).
+ */
+export function isSafeAttachmentUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return SAFE_API_ATTACHMENT_RE.test(trimmed) || SAFE_DATA_URL_RE.test(trimmed);
+}
 
 export async function readAndOptimizeAttachment(
   file: File,
 ): Promise<{ ok: true; attachment: AttachmentFile } | { ok: false; error: string }> {
   if (file.size > MAX_RAW_BYTES) {
     return { ok: false, error: `"${file.name}" exceeds the 5 MB upload limit.` };
+  }
+  if (!ALLOWED_MIME_TYPES.has(file.type)) {
+    return {
+      ok: false,
+      error: `"${file.name}" has an unsupported format. Only JPEG, PNG, WebP images and PDF files are allowed.`,
+    };
   }
 
   const rawDataUrl = await new Promise<string>((resolve, reject) => {

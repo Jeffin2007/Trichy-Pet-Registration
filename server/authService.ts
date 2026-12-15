@@ -249,7 +249,12 @@ export function authenticateAndCreateSession(params: {
     .prepare('SELECT * FROM auth_users WHERE mobile_number = ? AND active = 1')
     .get(params.mobileNumber.trim()) as unknown as AuthUserRow | undefined;
 
-  if (!user || !verifyPin(params.pin, user.pin_salt, user.pin_hash)) {
+  if (!user) {
+    // Equalize PBKDF2 latency so invalid mobile numbers cannot be enumerated by response timing
+    hashPin(params.pin, '00000000000000000000000000000000');
+    throw new Error('UNAUTHENTICATED: Invalid credentials.');
+  }
+  if (!verifyPin(params.pin, user.pin_salt, user.pin_hash)) {
     throw new Error('UNAUTHENTICATED: Invalid credentials.');
   }
   if (params.expectedRole && user.role !== params.expectedRole) {

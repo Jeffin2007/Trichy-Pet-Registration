@@ -30,14 +30,14 @@ final class Rbac
     /** @param array<string, mixed> $actor */
     public static function canApproveLicences(array $actor): bool
     {
-        return (int)($actor['can_approve_licences'] ?? 0) === 1
+        return filter_var($actor['can_approve_licences'] ?? false, FILTER_VALIDATE_BOOLEAN)
             && in_array($actor['role'] ?? '', ['Official', 'Admin'], true);
     }
 
     /** @param array<string, mixed> $actor */
     public static function canManageApprovers(array $actor): bool
     {
-        return (int)($actor['can_manage_approvers'] ?? 0) === 1
+        return filter_var($actor['can_manage_approvers'] ?? false, FILTER_VALIDATE_BOOLEAN)
             && ($actor['role'] ?? '') === 'Admin';
     }
 
@@ -86,7 +86,7 @@ final class Rbac
             if ((string)$petRow['zone'] === (string)$actor['zone']) {
                 return;
             }
-            Security::jsonError(403, 'Zone Veterinary Officers can only access applications within their assigned Zone.', 'ZONE_FORBIDDEN');
+            Security::jsonError(403, 'Veterinary Officials can only access applications within their assigned Zone.', 'ZONE_FORBIDDEN');
         }
         if ((string)$petRow['owner_id'] === (string)$actor['id']) {
             return;
@@ -102,18 +102,17 @@ final class Rbac
      */
     public static function assertCanAccessLicence(array $actor, array $licenceRow): void
     {
-        if (self::canOperateLicences($actor)) {
-            if (self::isAdmin($actor)) {
-                return;
-            }
-            $ownerSnap = json_decode((string)$licenceRow['owner_snapshot_json'], true);
+        if (self::isAdmin($actor)) {
+            return;
+        }
+        $ownerSnap = json_decode((string)$licenceRow['owner_snapshot_json'], true);
+        if (self::isOfficial($actor) && self::canOperateLicences($actor)) {
             if (is_array($ownerSnap) && (string)($ownerSnap['zone'] ?? '') === (string)$actor['zone']) {
                 return;
             }
-            Security::jsonError(403, 'You can only access licences in your assigned Zone.', 'ZONE_FORBIDDEN');
+            Security::jsonError(403, 'Veterinary Officials can only access licences within their assigned Zone.', 'ZONE_FORBIDDEN');
         }
 
-        $ownerSnap = json_decode((string)$licenceRow['owner_snapshot_json'], true);
         if (is_array($ownerSnap) && (string)($ownerSnap['ownerId'] ?? '') === (string)$actor['id']) {
             return;
         }

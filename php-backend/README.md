@@ -1,6 +1,6 @@
-# Tiruchirappalli City Municipal Corporation — Pet Registration PHP & SQL Backend
+# Tiruchirappalli City Municipal Corporation — Pet Registration PHP & PostgreSQL Backend
 
-Production-ready **PHP 8.1+ (PDO) & MySQL 8.0 / MariaDB 10.6+** backend and database for the Pet Registration & Official Licence Portal, prepared for deployment on **`https://www.smarttrichy.in/`**.
+Production-ready **PHP 8.1+ (PDO_PGSQL) & PostgreSQL 14+** backend and database for the Pet Registration & Official Licence Portal, prepared for deployment on **`https://www.smarttrichy.in/`**.
 
 ---
 
@@ -8,29 +8,32 @@ Production-ready **PHP 8.1+ (PDO) & MySQL 8.0 / MariaDB 10.6+** backend and data
 
 | Layer | Implementation |
 | --- | --- |
-| **Database** | InnoDB (`utf8mb4`), 100% PDO prepared statements (`ATTR_EMULATE_PREPARES => false`), strict foreign keys, duplicate-pet `UNIQUE` constraint (`owner_id`, `pet_name_norm`, `breed_norm`), and MySQL `BEFORE UPDATE` / `BEFORE DELETE` triggers enforcing append-only `licence_versions` and `audit_events`. |
+| **Database** | **PostgreSQL 14+** (`UTF-8`), 100% PDO prepared statements (`ATTR_EMULATE_PREPARES => false`), strict foreign keys, duplicate-pet `UNIQUE` constraint (`owner_id`, `pet_name_norm`, `breed_norm`), and PostgreSQL `BEFORE UPDATE OR DELETE` triggers enforcing append-only `licence_versions` and `audit_events`. |
 | **Least-Privilege SQL** | `sql/03_permissions.sql` creates `tcmc_pet_app` (`SELECT, INSERT` only on `licence_versions` and `audit_events` — no `UPDATE`/`DELETE`) and `tcmc_audit_reader` (read-only). |
-| **Authentication** | Argon2id (Bcrypt fallback) PIN hashing, HS256 JWT (`alg`, `typ`, `iss`, `aud`, `exp`, `nbf`) with dual-secret rotation (`AUTH_JWT_PREVIOUS_SECRET`), `HttpOnly; SameSite=Strict; Secure` cookie, server-side revocable `user_sessions`, and immediate lockout when `users.active = 0`. |
+| **Authentication** | Argon2id (Bcrypt fallback) PIN hashing, HS256 JWT (`alg`, `typ`, `iss`, `aud`, `exp`, `nbf`) with dual-secret rotation (`AUTH_JWT_PREVIOUS_SECRET`), `HttpOnly; SameSite=Strict; Secure` cookie, server-side revocable `user_sessions`, and immediate lockout when `users.active = FALSE`. |
 | **CSRF & Headers** | Same-origin `Origin` / `Sec-Fetch-Site` check on all state-changing routes, strict `application/json` body parsing, HSTS, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`. |
-| **RBAC & IDOR** | 3 roles (`Pet Owner`, Zone-scoped `Official` with `can_approve_licences`, City-wide `Admin` with `can_manage_approvers`). Every pet, attachment, and licence endpoint enforces owner/zone/admin scope server-side. Client-supplied actor/role fields are ignored. |
+| **RBAC & IDOR** | 3 roles (`Pet Owner`, `Official` with `can_approve_licences`, `Admin` with `can_manage_approvers`). Every pet, attachment, and licence endpoint enforces owner/officer/admin scope server-side. Client-supplied actor/role fields are ignored. |
 | **Officer Approval Licences** | Authorised Officer Approval model (no PAdES digital-signature claims, no physical security foil). Displays Officer Name, Designation, Authority, Approval Date, and Approval Reference (`APR-YYYY-...`). Preserves immutable snapshots even if an officer leaves. |
 | **Write-Once Storage & Audit** | Exclusive `fopen(..., 'xb')` file creation outside web root, `finfo` magic-byte MIME validation (JPEG/PNG/WebP/PDF, max 5 MB), SHA-256 verification before every download, and SHA-256 hash-chained `audit_events` mirrored to write-once vault backups. |
-| **Public QR & PDF Verification** | `/api/verify/{token}` returns zero owner PII; `/api/verify/pdf` verifies exact SHA-256 match against stored original PDFs; both protected by MySQL sliding-window rate limiting. |
+| **Public QR & PDF Verification** | `/api/verify/{token}` returns zero owner PII; `/api/verify/pdf` verifies exact SHA-256 match against stored original PDFs; both protected by PostgreSQL sliding-window rate limiting. |
 
 ---
 
 ## 2. Deployment Steps for `https://www.smarttrichy.in/`
 
-### Step 1: Create Database & Import SQL (in exact order)
+### Step 1: PHP Extensions Required
+Ensure **PHP 8.1+** has: `pdo_pgsql`, `pgsql`, `fileinfo`, `json`, `mbstring`, `openssl`.
+
+### Step 2: Create PostgreSQL Database & Import SQL (in exact order)
 ```bash
-mysql -u root -p -e "CREATE DATABASE tcmc_pet_registration CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-mysql -u root -p tcmc_pet_registration < sql/01_schema.sql
-mysql -u root -p tcmc_pet_registration < sql/02_seed_trichy_data.sql
+sudo -u postgres createdb -E UTF8 tcmc_pet_registration
+sudo -u postgres psql -d tcmc_pet_registration -f sql/01_schema.sql
+sudo -u postgres psql -d tcmc_pet_registration -f sql/02_seed_trichy_data.sql
 # Edit sql/03_permissions.sql first to set strong passwords for tcmc_pet_app and tcmc_audit_reader
-mysql -u root -p tcmc_pet_registration < sql/03_permissions.sql
+sudo -u postgres psql -d tcmc_pet_registration -f sql/03_permissions.sql
 ```
 
-### Step 2: Configure Private Directories & `.env`
+### Step 3: Configure Private Directories & `.env`
 Place `php-backend/src/`, `php-backend/cli/`, `php-backend/.env`, `PRIVATE_STORAGE_DIR`, and `AUDIT_VAULT_DIR` **outside** `public_html/`:
 ```bash
 mkdir -p /var/tcmc-pet-data/storage /var/tcmc-pet-data/audit-vault
@@ -43,7 +46,7 @@ chmod 600 .env
 openssl rand -hex 32
 ```
 
-### Step 3: Bootstrap Initial Admin & Zone Officers (CLI only)
+### Step 4: Bootstrap Initial Admin & Zone Officers (CLI only)
 ```bash
 php cli/bootstrap_admin.php \
   --role=Admin \
@@ -61,7 +64,7 @@ php cli/bootstrap_admin.php \
   --designation="Veterinary Officer - Zone 1"
 ```
 
-### Step 4: Deploy Frontend Build & Verify PHP Syntax
+### Step 5: Deploy Frontend Build & Verify PHP Syntax
 ```bash
 # In pet-portal root:
 npm run build
@@ -69,6 +72,3 @@ npm run build
 # Verify PHP syntax across all files on the server:
 find php-backend/src php-backend/public php-backend/cli -name "*.php" -exec php -l {} \;
 ```
-
-### Optional: Embedded SVG QR in PHP-Rendered PDFs
-`CertificateRenderer.php` works with zero external Composer dependencies and prints the verification URL block. To embed a crisp vector QR directly inside PHP-rendered PDFs, install `chillerlan/php-qrcode` via Composer and inject `<img src="...">` into the `.qr` box in `src/CertificateRenderer.php`.

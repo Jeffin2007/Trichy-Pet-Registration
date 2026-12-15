@@ -57,7 +57,8 @@ final class LicenceController
         string $petId,
         array $actor,
         string $note = '',
-        string $prevStatus = 'Pending Verification'
+        string $prevStatus = 'Pending Verification',
+        bool $promotePetToApproved = false
     ): array {
         Rbac::requireApprover($actor);
         $pdo = Database::pdo();
@@ -71,22 +72,36 @@ final class LicenceController
         );
         $petStmt->execute([$petId]);
         $pet = $petStmt->fetch();
-        if (!is_array($pet) || $pet['status'] !== 'Approved') {
+        if (!is_array($pet) || (!$promotePetToApproved && $pet['status'] !== 'Approved')) {
             Security::jsonError(403, 'Only an Approved pet registration can receive an official licence.', 'ISSUANCE_REJECTED');
         }
+        Rbac::assertCanAccessPet($actor, $pet);
 
-        // Check if licence already exists (if so, return existing or renew)
+        // Check if licence already exists (e.g. annual renewal re-approval creates new version vN+1)
         $exStmt = $pdo->prepare('SELECT * FROM licences WHERE registration_ref = ? LIMIT 1');
         $exStmt->execute([$pet['reference_no']]);
         $existing = $exStmt->fetch();
         if (is_array($existing)) {
-            return self::formatLicenceDetail($existing);
+            if ($promotePetToApproved && $pet['status'] !== 'Approved') {
+                return self::createNewVersion(
+                    (string)$existing['licence_id'],
+                    $actor,
+                    'RENEWAL',
+                    $note ?: 'Approved annual licence renewal',
+                    [],
+                    [],
+                    null,
+                    true,
+                    $petId
+                );
+            }
+            return self::formatLicenceDetail($existing, $actor);
         }
 
         $approvedAtIso = Security::utcNowIso();
-        $approvedAtSql = gmdate('Y-m-d H:i:s.000');
+        $approvedAtSql = $approvedAtIso;
         $expiresAtIso = gmdate('Y-m-d\TH:i:s.000\Z', strtotime('+1 year'));
-        $expiresAtSql = gmdate('Y-m-d H:i:s.000', strtotime('+1 year'));
+        $expiresAtSql = $expiresAtIso;
 
         $licenceId = 'lic-' . Security::uuidV4();
         $licenceNumber = self::allocateNextLicenceNumber((int)gmdate('Y'));
@@ -136,10 +151,17 @@ final class LicenceController
 
         // 1. Reserve slot (RESERVED) and record OFFICER_APPROVAL_RECORDED BEFORE generating PDFs
         $requestId = 'req-' . Security::uuidV4();
-        $pdo->prepare(
-            'INSERT INTO issuance_requests (request_id, slot_key, action, licence_id, licence_number, registration_ref, target_version, state, actor_id)
-             VALUES (?, ?, \'INITIAL_ISSUE\', ?, ?, ?, 1, \'RESERVED\', ?)'
-        )->execute([$requestId, 'ISSUE:' . $pet['reference_no'], $licenceId, $licenceNumber, $pet['reference_no'], $actor['id']]);
+        try {
+            $pdo->prepare(
+                'INSERT INTO issuance_requests (request_id, slot_key, action, licence_id, licence_number, registration_ref, target_version, state, actor_id)
+                 VALUES (?, ?, \'INITIAL_ISSUE\', ?, ?, ?, 1, \'RESERVED\', ?)'
+            )->execute([$requestId, 'ISSUE:' . $pet['reference_no'], $licenceId, $licenceNumber, $pet['reference_no'], $actor['id']]);
+        } catch (\PDOException $e) {
+            if ($e->getCode() === '23505') {
+                Security::jsonError(409, 'This licence is already being issued or was already committed. Please refresh.', 'ISSUANCE_IN_PROGRESS');
+            }
+            throw $e;
+        }
 
         $approvalEvt = AuditService::append(
             $licenceId,
@@ -200,7 +222,8 @@ final class LicenceController
             Security::jsonError(500, 'Failed to generate or store the official licence PDF.', 'ISSUANCE_FAILED');
         }
 
-        // 3. Atomically commit licence, version v1, and LICENCE_ISSUED audit event
+        // 3. Atomically commit licence, version v1, and (if promoted via review) pet_applications = Approved
+        $validUntilDate = substr($expiresAtIso, 0, 10);
         Database::transaction(static function (PDO $pdo) use (
             $licenceId,
             $licenceNumber,
@@ -208,6 +231,8 @@ final class LicenceController
             $note,
             $approvedAtSql,
             $expiresAtSql,
+            $validUntilDate,
+            $promotePetToApproved,
             $actor,
             $designation,
             $ownerSnapshot,
@@ -219,6 +244,10 @@ final class LicenceController
             $storedPrint,
             $requestId
         ): void {
+            if ($promotePetToApproved) {
+                $pdo->prepare("UPDATE pet_applications SET status = 'Approved', review_note = ?, valid_until = ?, updated_at = NOW() WHERE id = ?")
+                    ->execute([$note, $validUntilDate, $pet['id']]);
+            }
             $pdo->prepare(
                 'INSERT INTO licences (
                    licence_id, licence_number, registration_ref, pet_id, current_version, status, status_reason,
@@ -298,7 +327,41 @@ final class LicenceController
 
         $rowStmt = $pdo->prepare('SELECT * FROM licences WHERE licence_id = ? LIMIT 1');
         $rowStmt->execute([$licenceId]);
-        return self::formatLicenceDetail($rowStmt->fetch());
+        return self::formatLicenceDetail($rowStmt->fetch(), $actor);
+    }
+
+    /**
+     * Atomically updates licences.owner_snapshot_json inside the ownership-transfer transaction
+     * so RBAC (Rbac::assertCanAccessLicence) immediately revokes old-owner/old-zone access.
+     */
+    public static function syncTransferredOwnerSnapshotInTx(PDO $pdo, string $petId, string $newOwnerId): void
+    {
+        $licStmt = $pdo->prepare('SELECT licence_id FROM licences WHERE pet_id = ? LIMIT 1 FOR UPDATE');
+        $licStmt->execute([$petId]);
+        $lic = $licStmt->fetch();
+        if (!is_array($lic)) {
+            return;
+        }
+        $uStmt = $pdo->prepare('SELECT * FROM users WHERE id = ? LIMIT 1');
+        $uStmt->execute([$newOwnerId]);
+        $owner = $uStmt->fetch();
+        if (!is_array($owner)) {
+            return;
+        }
+        $newSnapshot = [
+            'ownerId' => $owner['id'],
+            'fullName' => trim("{$owner['title']}. {$owner['owner_name']}"),
+            'doorNo' => $owner['door_no'],
+            'locality' => $owner['locality_building_name'],
+            'streetName' => $owner['street_name'],
+            'zone' => $owner['zone'],
+            'wardNo' => $owner['ward_no'],
+            'pinCode' => $owner['pin_code'],
+            'city' => 'Tiruchirappalli',
+            'state' => 'Tamil Nadu',
+        ];
+        $pdo->prepare('UPDATE licences SET owner_snapshot_json = ?::jsonb WHERE licence_id = ?')
+            ->execute([json_encode($newSnapshot, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $lic['licence_id']]);
     }
 
     /** @param array<string, mixed> $actor */
@@ -374,7 +437,7 @@ final class LicenceController
             Security::jsonError(404, 'Licence not found.', 'LICENCE_NOT_FOUND');
         }
         Rbac::assertCanAccessLicence($actor, $row);
-        Security::json(200, self::formatLicenceDetail($row));
+        Security::json(200, self::formatLicenceDetail($row, $actor));
     }
 
     /** POST /api/licences/{id}/amend — creates version vN+1 preserving all historical versions. */
@@ -429,7 +492,9 @@ final class LicenceController
         string $reason,
         array $petUpdates,
         array $ownerUpdates,
-        ?string $newExpiryIso
+        ?string $newExpiryIso,
+        bool $promotePetToApproved = false,
+        ?string $petIdToPromote = null
     ): array {
         $pdo = Database::pdo();
         $lStmt = $pdo->prepare('SELECT * FROM licences WHERE licence_id = ? LIMIT 1');
@@ -452,7 +517,7 @@ final class LicenceController
 
         $nextVersion = ((int)$lic['current_version']) + 1;
         $approvedAtIso = Security::utcNowIso();
-        $approvedAtSql = gmdate('Y-m-d H:i:s.000');
+        $approvedAtSql = $approvedAtIso;
 
         if ($action === 'RENEWAL') {
             $expTs = $newExpiryIso ? strtotime($newExpiryIso) : strtotime('+1 year');
@@ -460,7 +525,7 @@ final class LicenceController
                 $expTs = strtotime('+1 year');
             }
             $expiresAtIso = gmdate('Y-m-d\TH:i:s.000\Z', $expTs);
-            $expiresAtSql = gmdate('Y-m-d H:i:s.000', $expTs);
+            $expiresAtSql = $expiresAtIso;
         } else {
             $expiresAtSql = (string)$lic['expires_at'];
             $expiresAtIso = gmdate('Y-m-d\TH:i:s.000\Z', strtotime($expiresAtSql) ?: strtotime('+1 year'));
@@ -487,10 +552,17 @@ final class LicenceController
 
         // 1. Reserve slot & record OFFICER_APPROVAL_RECORDED before generating PDFs
         $requestId = 'req-' . Security::uuidV4();
-        $pdo->prepare(
-            'INSERT INTO issuance_requests (request_id, slot_key, action, licence_id, licence_number, registration_ref, target_version, state, actor_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, \'RESERVED\', ?)'
-        )->execute([$requestId, "{$action}:{$licenceId}:v{$nextVersion}", $action, $licenceId, $licenceNumber, $regRef, $nextVersion, $actor['id']]);
+        try {
+            $pdo->prepare(
+                'INSERT INTO issuance_requests (request_id, slot_key, action, licence_id, licence_number, registration_ref, target_version, state, actor_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, \'RESERVED\', ?)'
+            )->execute([$requestId, "{$action}:{$licenceId}:v{$nextVersion}", $action, $licenceId, $licenceNumber, $regRef, $nextVersion, $actor['id']]);
+        } catch (\PDOException $e) {
+            if ($e->getCode() === '23505') {
+                Security::jsonError(409, 'A new version of this licence is already being issued. Please refresh.', 'ISSUANCE_IN_PROGRESS');
+            }
+            throw $e;
+        }
 
         $approvalEvt = AuditService::append(
             $licenceId,
@@ -550,6 +622,7 @@ final class LicenceController
         }
 
         // 3. Commit new version + update head pointer on licences (old versions stay untouched)
+        $validUntilDate = substr($expiresAtIso, 0, 10);
         Database::transaction(static function (PDO $pdo) use (
             $licenceId,
             $licenceNumber,
@@ -566,11 +639,18 @@ final class LicenceController
             $storedPrint,
             $approvedAtSql,
             $expiresAtSql,
+            $validUntilDate,
+            $promotePetToApproved,
+            $petIdToPromote,
             $lic,
             $ownerSnapshot,
             $petSnapshot,
             $requestId
         ): void {
+            if ($promotePetToApproved && $petIdToPromote !== null) {
+                $pdo->prepare("UPDATE pet_applications SET status = 'Approved', review_note = ?, valid_until = ?, updated_at = NOW() WHERE id = ?")
+                    ->execute([$reason, $validUntilDate, $petIdToPromote]);
+            }
             $pdo->prepare(
                 'INSERT INTO licence_versions (
                    version_id, licence_id, licence_number, version_number, issuance_model, lifecycle_action,
@@ -647,7 +727,7 @@ final class LicenceController
         );
 
         $lStmt->execute([$licenceId]);
-        return self::formatLicenceDetail($lStmt->fetch());
+        return self::formatLicenceDetail($lStmt->fetch(), $actor);
     }
 
     public static function getByRegistrationRef(string $ref): never
@@ -660,7 +740,7 @@ final class LicenceController
             Security::jsonError(404, 'No issued licence found for this registration reference.', 'LICENCE_NOT_FOUND');
         }
         Rbac::assertCanAccessLicence($actor, $row);
-        Security::json(200, self::formatLicenceDetail($row));
+        Security::json(200, self::formatLicenceDetail($row, $actor));
     }
 
     public static function updateStatus(string $licenceId): never
@@ -706,7 +786,7 @@ final class LicenceController
         );
 
         $stmt->execute([$licenceId]);
-        Security::json(200, self::formatLicenceDetail($stmt->fetch()));
+        Security::json(200, self::formatLicenceDetail($stmt->fetch(), $actor));
     }
 
     public static function downloadPdf(string $licenceId): never
@@ -764,8 +844,11 @@ final class LicenceController
         }
 
         $suffix = $type === 'official' ? 'OFFICIAL' : 'PRINT_READY_300DPI';
-        $filename = "{$lic['licence_number']}_v{$version}_{$suffix}.pdf";
+        $filename = Security::sanitizeDownloadFilename("{$lic['licence_number']}_v{$version}_{$suffix}.pdf", 'licence.pdf');
         header('Content-Type: application/pdf');
+        header('X-Content-Type-Options: nosniff');
+        header('Cross-Origin-Resource-Policy: same-origin');
+        header("Content-Security-Policy: default-src 'none'; frame-ancestors 'self';");
         header('Content-Disposition: ' . ($inline ? 'inline' : 'attachment') . "; filename=\"{$filename}\"");
         header("X-Document-SHA256: {$sha}");
         header('Content-Length: ' . strlen($bytes));
@@ -828,9 +911,13 @@ final class LicenceController
     {
         RateLimiter::enforce('public-verify', Security::clientIp(), 60, 60);
 
-        $raw = file_get_contents('php://input');
-        if ($raw === false || $raw === '' || strlen($raw) > 20 * 1024 * 1024) {
+        $maxBytes = 20 * 1024 * 1024;
+        $raw = file_get_contents('php://input', false, null, 0, $maxBytes + 1);
+        if ($raw === false || $raw === '' || strlen($raw) > $maxBytes) {
             Security::jsonError(400, 'Provide a valid PDF file (up to 20 MB).', 'BAD_REQUEST');
+        }
+        if (!str_starts_with($raw, '%PDF-')) {
+            Security::jsonError(400, 'Uploaded file is not a valid PDF document.', 'BAD_REQUEST');
         }
         $sha = hash('sha256', $raw);
 
@@ -884,9 +971,10 @@ final class LicenceController
 
     /**
      * @param array<string, mixed> $lic
+     * @param array<string, mixed>|null $actor
      * @return array<string, mixed>
      */
-    private static function formatLicenceDetail(array $lic): array
+    private static function formatLicenceDetail(array $lic, ?array $actor = null): array
     {
         $pdo = Database::pdo();
         $vStmt = $pdo->prepare('SELECT * FROM licence_versions WHERE licence_id = ? ORDER BY version_number DESC');
@@ -914,23 +1002,28 @@ final class LicenceController
             ];
         }
 
-        $aStmt = $pdo->prepare('SELECT * FROM audit_events WHERE licence_id = ? ORDER BY seq ASC');
-        $aStmt->execute([$lic['licence_id']]);
+        // Only expose internal audit ledger entries to authorised Officials/Admins;
+        // avoid running a full-table global AuditService::verifyChain() scan on per-licence reads (DoS prevention).
         $auditHistory = [];
-        foreach ($aStmt->fetchAll() as $a) {
-            $auditHistory[] = [
-                'eventId' => $a['event_id'],
-                'licenceId' => $a['licence_id'],
-                'licenceNumber' => $a['licence_number'],
-                'registrationRef' => $a['registration_ref'],
-                'eventType' => $a['event_type'],
-                'actorIdentity' => $a['actor_identity'],
-                'actorRole' => $a['actor_role'],
-                'utcTimestamp' => $a['utc_timestamp'],
-                'metadata' => json_decode((string)$a['metadata_json'], true) ?: [],
-                'prevEventHash' => $a['prev_event_hash'],
-                'currentEventHash' => $a['current_event_hash'],
-            ];
+        $canViewAudit = is_array($actor) && (Rbac::isAdmin($actor) || Rbac::isOfficial($actor));
+        if ($canViewAudit) {
+            $aStmt = $pdo->prepare('SELECT * FROM audit_events WHERE licence_id = ? ORDER BY seq ASC');
+            $aStmt->execute([$lic['licence_id']]);
+            foreach ($aStmt->fetchAll() as $a) {
+                $auditHistory[] = [
+                    'eventId' => $a['event_id'],
+                    'licenceId' => $a['licence_id'],
+                    'licenceNumber' => $a['licence_number'],
+                    'registrationRef' => $a['registration_ref'],
+                    'eventType' => $a['event_type'],
+                    'actorIdentity' => $a['actor_identity'],
+                    'actorRole' => $a['actor_role'],
+                    'utcTimestamp' => $a['utc_timestamp'],
+                    'metadata' => json_decode((string)$a['metadata_json'], true) ?: [],
+                    'prevEventHash' => $a['prev_event_hash'],
+                    'currentEventHash' => $a['current_event_hash'],
+                ];
+            }
         }
 
         return [
@@ -950,7 +1043,6 @@ final class LicenceController
             'approvedByDesignation' => $lic['approved_by_designation'],
             'versions' => $versions,
             'auditHistory' => $auditHistory,
-            'auditChainIntegrity' => AuditService::verifyChain(),
         ];
     }
 }

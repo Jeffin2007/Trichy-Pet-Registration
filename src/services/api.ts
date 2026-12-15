@@ -321,6 +321,9 @@ export function getPetApplications(user: UserAccount): PetApplication[] {
   if (user.role === 'Pet Owner') {
     return all.filter((p) => p.ownerId === user.id);
   }
+  if (user.role === 'Official') {
+    return all.filter((p) => p.zone === user.address.zone);
+  }
   return all;
 }
 
@@ -374,12 +377,14 @@ export function isDuplicatePetForOwner(
   petName: string,
   species: string,
   breed: string,
+  excludePetId?: string,
 ): boolean {
   ensureSeeded();
   const all = loadJson<PetApplication[]>(STORAGE_KEYS.PETS, SEED_PETS);
   const norm = (s: string) => s.trim().toLowerCase();
   return all.some(
     (p) =>
+      p.id !== excludePetId &&
       p.ownerId === ownerId &&
       norm(p.petName) === norm(petName) &&
       norm(p.species) === norm(species) &&
@@ -394,6 +399,7 @@ export type NewPetDraft = Omit<
   | 'ownerId'
   | 'ownerName'
   | 'ownerMobile'
+  | 'ownerDetails'
   | 'zone'
   | 'wardNo'
   | 'status'
@@ -405,6 +411,58 @@ export type NewPetDraft = Omit<
   | 'validUntil'
   | 'renewalCount'
 >;
+
+export function resubmitPetApplication(
+  petId: string,
+  owner: UserAccount,
+  updatedDraft: NewPetDraft,
+): { ok: true; pets: PetApplication[] } | { ok: false; error: string } {
+  ensureSeeded();
+  const all = loadJson<PetApplication[]>(STORAGE_KEYS.PETS, SEED_PETS).map(normalizePet);
+  const existing = all.find((p) => p.id === petId);
+  if (!existing) return { ok: false, error: 'Application not found.' };
+  if (existing.ownerId !== owner.id) {
+    return { ok: false, error: 'Only the registered pet owner can edit this application.' };
+  }
+  if (existing.status !== 'Action Needed') {
+    return {
+      ok: false,
+      error: 'Only applications flagged as Action Needed can be edited and resubmitted.',
+    };
+  }
+  if (existing.lifecycleStatus === 'Deceased') {
+    return { ok: false, error: 'A deceased pet record is permanently closed.' };
+  }
+  if (
+    isDuplicatePetForOwner(
+      owner.id,
+      updatedDraft.petName,
+      updatedDraft.species,
+      updatedDraft.breed,
+      petId,
+    )
+  ) {
+    return {
+      ok: false,
+      error: `Duplicate pet entry: "${updatedDraft.petName}" (${updatedDraft.species} - ${updatedDraft.breed}) is already registered under your account.`,
+    };
+  }
+
+  const updated = all.map((p) =>
+    p.id === petId
+      ? {
+          ...p,
+          ...updatedDraft,
+          status: 'Pending Verification' as const,
+          reviewNote: 'Edited and resubmitted by citizen for veterinary verification.',
+        }
+      : p,
+  );
+  if (!saveJson(STORAGE_KEYS.PETS, updated)) {
+    return { ok: false, error: 'Browser storage is full. Please upload smaller images or PDFs.' };
+  }
+  return { ok: true, pets: updated };
+}
 
 export function submitPetApplications(
   owner: UserAccount,

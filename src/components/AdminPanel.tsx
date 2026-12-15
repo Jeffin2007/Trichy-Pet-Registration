@@ -1,10 +1,8 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   BarChart3,
   CheckCircle2,
-  MapPin,
-  Plus,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -12,10 +10,12 @@ import { ZONES } from '../data/tcmcData';
 import {
   createOfficialAccount,
   getAllUsers,
-  getStreets,
   getWards,
-  saveStreetName,
 } from '../services/api';
+import {
+  phpCreateOfficial,
+  phpListUsers,
+} from '../services/phpApi';
 import type { PetApplication, UserAccount } from '../types';
 
 const onlyDigits = (val: string, max: number) => val.replace(/\D/g, '').slice(0, max);
@@ -27,7 +27,15 @@ export function AdminOverviewView({
   pets: PetApplication[];
   onOpenApplications: () => void;
 }) {
-  const users = getAllUsers();
+  const [users, setUsers] = useState<UserAccount[]>(() => getAllUsers());
+  useEffect(() => {
+    void (async () => {
+      const remote = await phpListUsers();
+      if (remote.mode === 'php' && remote.ok) {
+        setUsers(remote.data.users);
+      }
+    })();
+  }, []);
   const totalOwners = users.filter((u) => u.role === 'Pet Owner').length;
   const totalOfficials = users.filter((u) => u.role === 'Official').length;
   const approved = pets.filter((p) => p.status === 'Approved').length;
@@ -128,6 +136,14 @@ export function AdminOverviewView({
 
 export function ManageUsersView() {
   const [users, setUsers] = useState<UserAccount[]>(() => getAllUsers());
+  useEffect(() => {
+    void (async () => {
+      const remote = await phpListUsers();
+      if (remote.mode === 'php' && remote.ok) {
+        setUsers(remote.data.users);
+      }
+    })();
+  }, []);
   const [title, setTitle] = useState<'Mr' | 'Mrs' | 'Miss'>('Mr');
   const [name, setName] = useState('');
   const [mobile, setMobile] = useState('');
@@ -146,7 +162,7 @@ export function ManageUsersView() {
     setWardNo(nextWards[0] ?? '');
   };
 
-  const handleCreateOfficial = (e: FormEvent) => {
+  const handleCreateOfficial = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setSuccess(null);
@@ -168,7 +184,7 @@ export function ManageUsersView() {
       return;
     }
 
-    const res = createOfficialAccount({
+    const payload = {
       title,
       ownerName: name,
       mobileNumber: mobile,
@@ -176,7 +192,24 @@ export function ManageUsersView() {
       zone,
       wardNo,
       pin,
-    });
+    };
+
+    const remote = await phpCreateOfficial(payload);
+    if (remote.mode === 'php') {
+      if (!remote.ok) {
+        setError(remote.error);
+        return;
+      }
+      setUsers((prev) => [remote.data.user, ...prev]);
+      setName('');
+      setMobile('');
+      setEmail('');
+      setPin('');
+      setSuccess(`Vet Official "${remote.data.user.ownerName}" assigned to Zone ${zone}.`);
+      return;
+    }
+
+    const res = createOfficialAccount(payload);
 
     if (!res.ok) {
       setError(res.error);
@@ -381,147 +414,6 @@ export function ManageUsersView() {
                   </td>
                   <td>{u.mobileNumber}</td>
                   <td>{u.email}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </div>
-  );
-}
-
-export function ManageStreetsView() {
-  const [zone, setZone] = useState('1');
-  const [wardNo, setWardNo] = useState('1');
-  const [newStreet, setNewStreet] = useState('');
-  const [streets, setStreets] = useState<string[]>(() => getStreets('1', '1'));
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const wards = getWards(zone);
-
-  const handleZoneChange = (nextZone: string) => {
-    setZone(nextZone);
-    const firstWard = getWards(nextZone)[0] ?? '1';
-    setWardNo(firstWard);
-    setStreets(getStreets(nextZone, firstWard));
-    setNotice(null);
-  };
-
-  const handleWardChange = (nextWard: string) => {
-    setWardNo(nextWard);
-    setStreets(getStreets(zone, nextWard));
-    setNotice(null);
-  };
-
-  const handleAddStreet = (e: FormEvent) => {
-    e.preventDefault();
-    if (!newStreet.trim()) return;
-    const updated = saveStreetName(zone, wardNo, newStreet);
-    setStreets(updated);
-    setNotice(`Added "${newStreet.trim()}" to Zone ${zone}, Ward ${wardNo}.`);
-    setNewStreet('');
-  };
-
-  return (
-    <div className="form-stack">
-      <div className="page-header">
-        <div>
-          <h1>
-            Zones, Wards &amp; Streets <span className="tamil-sub">/ தெரு பட்டியல்</span>
-          </h1>
-          <p>Manage official Tiruchirappalli street directories used in citizen registration.</p>
-        </div>
-      </div>
-
-      <section className="card">
-        <div className="card-section-header">
-          <div className="section-icon">
-            <MapPin size={18} />
-          </div>
-          <div>
-            <h2>Street Directory</h2>
-            <span>Select a Zone and Ward to view or add streets</span>
-          </div>
-        </div>
-
-        {notice && (
-          <div className="alert alert-success" style={{ marginBottom: 14 }}>
-            <CheckCircle2 size={18} />
-            <span>{notice}</span>
-          </div>
-        )}
-
-        <div className="form-grid form-grid--2" style={{ marginBottom: 16 }}>
-          <div className="field">
-            <label htmlFor="ms-zone">Zone</label>
-            <select
-              id="ms-zone"
-              className="select"
-              value={zone}
-              onChange={(e) => handleZoneChange(e.target.value)}
-            >
-              {ZONES.map((z) => (
-                <option key={z.id} value={z.id}>
-                  {z.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="field">
-            <label htmlFor="ms-ward">Ward</label>
-            <select
-              id="ms-ward"
-              className="select"
-              value={wardNo}
-              onChange={(e) => handleWardChange(e.target.value)}
-            >
-              {wards.map((w) => (
-                <option key={w} value={w}>
-                  Ward {w}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        <form
-          onSubmit={handleAddStreet}
-          style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 18 }}
-        >
-          <input
-            type="text"
-            className="input"
-            style={{ flex: '1 1 240px' }}
-            placeholder="Enter new street name..."
-            value={newStreet}
-            onChange={(e) => setNewStreet(e.target.value)}
-          />
-          <button type="submit" className="btn btn-primary">
-            <Plus size={16} /> Add Street
-          </button>
-        </form>
-
-        <div className="table-scroll">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Street Name</th>
-                <th>Zone / Ward</th>
-              </tr>
-            </thead>
-            <tbody>
-              {streets.map((s, idx) => (
-                <tr key={s}>
-                  <td>{idx + 1}</td>
-                  <td>
-                    <strong>{s}</strong>
-                  </td>
-                  <td>
-                    Zone {zone} · Ward {wardNo}
-                  </td>
                 </tr>
               ))}
             </tbody>

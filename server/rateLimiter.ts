@@ -40,7 +40,9 @@ export function extractClientIp(req: IncomingMessage): string {
   if (LICENCE_CONFIG.trustProxy) {
     const xff = req.headers['x-forwarded-for'];
     if (typeof xff === 'string' && xff.trim()) {
-      return xff.split(',')[0].trim();
+      // Read rightmost entry appended by trusted reverse proxy (blocks client-spoofed leftmost XFF)
+      const parts = xff.split(',').map((s) => s.trim()).filter(Boolean);
+      if (parts.length > 0) return parts[parts.length - 1];
     }
   }
   return req.socket.remoteAddress || 'unknown';
@@ -90,8 +92,12 @@ export const RATE_LIMIT_RULES = {
   get authLoginAccount(): RateLimitRule {
     return {
       bucket: 'auth-login-account',
-      windowMs: 5 * 60_000,
-      maxRequests: Number(process.env.RATE_LIMIT_AUTH_ACCOUNT_PER_5MIN || 10),
+      windowMs: 15 * 60_000,
+      maxRequests: Number(
+        process.env.RATE_LIMIT_AUTH_ACCOUNT_PER_15MIN ||
+          process.env.RATE_LIMIT_AUTH_ACCOUNT_PER_5MIN ||
+          5,
+      ),
     };
   },
   get publicVerify(): RateLimitRule {

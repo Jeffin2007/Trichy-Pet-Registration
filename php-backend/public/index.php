@@ -41,15 +41,17 @@ $path = $apiPos !== false ? substr($rawPath, $apiPos) : $rawPath;
 $path = rtrim($path, '/') ?: '/';
 
 try {
+    // --- Health & Backend Capability Probe ---
+    if ($method === 'GET' && $path === '/api/health') {
+        Security::json(200, ['ok' => true, 'backend' => 'php-pgsql']);
+    }
+
     // --- Authentication ---
     if ($method === 'POST' && $path === '/api/auth/login') {
         AuthController::login();
     }
     if ($method === 'POST' && $path === '/api/auth/register') {
         AuthController::register();
-    }
-    if ($method === 'POST' && $path === '/api/auth/forgot-pin') {
-        AuthController::forgotPin();
     }
     if ($method === 'GET' && $path === '/api/auth/me') {
         AuthController::me();
@@ -81,6 +83,9 @@ try {
     }
     if ($method === 'POST' && preg_match('#^/api/pets/([^/]+)/review$#', $path, $m)) {
         PetController::review(rawurldecode($m[1]));
+    }
+    if ($method === 'POST' && preg_match('#^/api/pets/([^/]+)/resubmit$#', $path, $m)) {
+        PetController::resubmit(rawurldecode($m[1]));
     }
     if ($method === 'POST' && preg_match('#^/api/pets/([^/]+)/renew$#', $path, $m)) {
         PetController::renew(rawurldecode($m[1]));

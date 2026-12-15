@@ -19,7 +19,6 @@ import type {
 } from '../types';
 import {
   AdminOverviewView,
-  ManageStreetsView,
   ManageUsersView,
 } from './AdminPanel';
 import { PetDetailsView } from './PetDetailsView';
@@ -30,10 +29,14 @@ interface DashboardShellProps {
   lang: Language;
   activeTab: DashboardTab;
   pets: PetApplication[];
+  editingPet: PetApplication | null;
   onTabChange: (tab: DashboardTab) => void;
   onOpenSop: () => void;
   onLogout: () => void;
   onSubmitBatch: Parameters<typeof PetRegisterForm>[0]['onSubmitBatch'];
+  onStartEditPet: (pet: PetApplication) => void;
+  onCancelEditPet: () => void;
+  onResubmitPet: NonNullable<Parameters<typeof PetRegisterForm>[0]['onResubmit']>;
   onReviewPet: (
     petId: string,
     status: 'Approved' | 'Action Needed',
@@ -58,7 +61,10 @@ interface DashboardShellProps {
     toOwnerMobile: string,
     reason: string,
     nocDocument: AttachmentFile | null,
-  ) => { ok: true } | { ok: false; error: string };
+  ) =>
+    | { ok: true }
+    | { ok: false; error: string }
+    | Promise<{ ok: true } | { ok: false; error: string }>;
   onResolveTransfer: (
     petId: string,
     decision: 'approve' | 'reject',
@@ -70,10 +76,14 @@ export function DashboardShell({
   user,
   activeTab,
   pets,
+  editingPet,
   onTabChange,
   onOpenSop,
   onLogout,
   onSubmitBatch,
+  onStartEditPet,
+  onCancelEditPet,
+  onResubmitPet,
   onReviewPet,
   onRenewPet,
   onUpdateLifecycle,
@@ -101,15 +111,14 @@ export function DashboardShell({
           badge: pets.length,
         },
         { id: 'manage-users', label: 'Users & Officials', shortLabel: 'Users', icon: Users },
-        { id: 'manage-streets', label: 'Zones & Streets', shortLabel: 'Streets', icon: MapPin },
         { id: 'profile', label: 'Profile', shortLabel: 'Profile', icon: User },
       ]
     : isOfficial
       ? [
           {
             id: 'review-queue',
-            label: 'Vet Review Queue',
-            shortLabel: 'Vet Queue',
+            label: `Zone ${user.address.zone} Vet Queue`,
+            shortLabel: `Zone ${user.address.zone}`,
             icon: ClipboardCheck,
             badge: pets.filter((p) => p.status === 'Pending Verification').length,
           },
@@ -217,7 +226,13 @@ export function DashboardShell({
       <main className="app-main">
         <div className="app-container">
           {activeTab === 'register-pet' && (
-            <PetRegisterForm ownerId={user.id} onSubmitBatch={onSubmitBatch} />
+            <PetRegisterForm
+              ownerId={user.id}
+              editingPet={editingPet}
+              onCancelEdit={onCancelEditPet}
+              onResubmit={onResubmitPet}
+              onSubmitBatch={onSubmitBatch}
+            />
           )}
 
           {activeTab === 'admin-overview' && isAdmin && (
@@ -229,14 +244,16 @@ export function DashboardShell({
 
           {activeTab === 'manage-users' && isAdmin && <ManageUsersView />}
 
-          {activeTab === 'manage-streets' && isAdmin && <ManageStreetsView />}
-
           {activeTab === 'pet-details' && (
             <PetDetailsView
               user={user}
               pets={pets}
               mode={isStaff ? 'reviewer' : 'owner'}
-              onAddNew={() => onTabChange('register-pet')}
+              onAddNew={() => {
+                onCancelEditPet();
+                onTabChange('register-pet');
+              }}
+              onEditFlagged={!isStaff ? onStartEditPet : undefined}
               onReview={isStaff ? onReviewPet : undefined}
               onRenew={!isStaff ? onRenewPet : undefined}
               onUpdateLifecycle={onUpdateLifecycle}

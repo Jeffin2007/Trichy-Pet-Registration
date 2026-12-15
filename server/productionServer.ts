@@ -35,7 +35,7 @@ const MIME_TYPES: Record<string, string> = {
 };
 
 const SENSITIVE_PATH_RE =
-  /(^|\/)(server-data[^/]*|server|scripts|deploy|keystore|object-store|audit-vault|audit-backups|quarantine|\.git)(\/|$)|\.(p12|pfx|pem|key|crt|cer|sqlite|sqlite-wal|sqlite-shm|secret|env|sql)(\?|$)|(^|\/)\.env/i;
+  /(^|\/)(server-data[^/]*|server|php-backend|storage|sql|cli|scripts|deploy|brag-output|keystore|object-store|audit-vault|audit-backups|quarantine|\.git|\.htaccess)(\/|$)|\.(p12|pfx|pem|key|crt|cer|sqlite|sqlite-wal|sqlite-shm|secret|env|sql|jsonl|bak|php)(\?|$)|(^|\/)\.env/i;
 
 export function applySecurityHeaders(res: ServerResponse, isHttps: boolean): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');

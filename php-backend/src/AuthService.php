@@ -8,6 +8,8 @@ final class AuthService
     public const COOKIE_NAME = 'tcmc_session';
     private const JWT_ISS = 'tcmc-pet-licence';
     private const JWT_AUD = 'tcmc-pet-licence-api';
+    // Constant dummy bcrypt hash used to equalize login timing when a mobile number does not exist
+    private const DUMMY_PIN_HASH = '$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234';
 
     public static function hashPin(string $pin): string
     {
@@ -108,18 +110,23 @@ final class AuthService
     }
 
     /**
-     * Authenticates credentials against MySQL, creates a revocable session, and sets HttpOnly cookie.
+     * Authenticates credentials against PostgreSQL, creates a revocable session, and sets HttpOnly cookie.
      *
      * @return array{token: string, expiresAt: string, user: array<string, mixed>}
      */
     public static function login(string $mobileNumber, string $pin, ?string $expectedRole = null): array
     {
         $pdo = Database::pdo();
-        $stmt = $pdo->prepare('SELECT * FROM users WHERE mobile_number = ? AND active = 1 LIMIT 1');
+        $stmt = $pdo->prepare('SELECT * FROM users WHERE mobile_number = ? AND active = TRUE LIMIT 1');
         $stmt->execute([trim($mobileNumber)]);
         $user = $stmt->fetch();
 
-        if (!$user || !self::verifyPin($pin, (string)$user['pin_hash'])) {
+        if (!$user) {
+            // Equalize password-verification latency to prevent timing-based account enumeration
+            self::verifyPin($pin, self::DUMMY_PIN_HASH);
+            Security::jsonError(401, 'Invalid role, mobile number, or 6-digit PIN.', 'UNAUTHENTICATED');
+        }
+        if (!self::verifyPin($pin, (string)$user['pin_hash'])) {
             Security::jsonError(401, 'Invalid role, mobile number, or 6-digit PIN.', 'UNAUTHENTICATED');
         }
         if ($expectedRole !== null && $expectedRole !== '' && $user['role'] !== $expectedRole) {
@@ -136,30 +143,30 @@ final class AuthService
     public static function createSessionForUser(array $user): array
     {
         $pdo = Database::pdo();
-        $sessionId = 'sess-' . Security::uuidV4();
+        $jti = 'sess-' . Security::uuidV4();
         $now = time();
         $ttl = Config::sessionTtlSeconds();
         $exp = $now + $ttl;
-        $issuedSql = gmdate('Y-m-d H:i:s.000', $now);
-        $expiresSql = gmdate('Y-m-d H:i:s.000', $exp);
-        $expiresIso = gmdate('Y-m-d\TH:i:s\Z', $exp);
+        $issuedIso = gmdate('Y-m-d\TH:i:s.000\Z', $now);
+        $expiresIso = gmdate('Y-m-d\TH:i:s.000\Z', $exp);
 
         $ins = $pdo->prepare(
-            'INSERT INTO user_sessions (session_id, user_id, issued_at, expires_at, ip_address, user_agent)
-             VALUES (?, ?, ?, ?, ?, ?)'
+            'INSERT INTO user_sessions (jti, user_id, role, issued_at, expires_at, ip_address, user_agent)
+             VALUES (?, ?, ?, ?, ?, ?, ?)'
         );
         $ins->execute([
-            $sessionId,
+            $jti,
             $user['id'],
-            $issuedSql,
-            $expiresSql,
+            $user['role'],
+            $issuedIso,
+            $expiresIso,
             Security::clientIp(),
             substr((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 250),
         ]);
 
         $token = self::signJwt([
             'sub' => (string)$user['id'],
-            'sid' => $sessionId,
+            'sid' => $jti,
             'role' => (string)$user['role'],
             'iat' => $now,
             'exp' => $exp,
@@ -191,26 +198,26 @@ final class AuthService
         ]);
     }
 
-    public static function revokeSession(string $sessionId, string $reason = 'User logout'): void
+    public static function revokeSession(string $jti): void
     {
         $stmt = Database::pdo()->prepare(
-            'UPDATE user_sessions SET revoked_at = UTC_TIMESTAMP(3), revoke_reason = ? WHERE session_id = ? AND revoked_at IS NULL'
+            'UPDATE user_sessions SET revoked_at = NOW() WHERE jti = ? AND revoked_at IS NULL'
         );
-        $stmt->execute([$reason, $sessionId]);
+        $stmt->execute([$jti]);
     }
 
-    public static function revokeAllSessionsForUser(string $userId, string $reason = 'All sessions revoked'): int
+    public static function revokeAllSessionsForUser(string $userId): int
     {
         $stmt = Database::pdo()->prepare(
-            'UPDATE user_sessions SET revoked_at = UTC_TIMESTAMP(3), revoke_reason = ? WHERE user_id = ? AND revoked_at IS NULL'
+            'UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL'
         );
-        $stmt->execute([$reason, $userId]);
+        $stmt->execute([$userId]);
         return $stmt->rowCount();
     }
 
     /**
      * Resolves the authenticated actor from Authorization: Bearer <jwt> OR HttpOnly cookie,
-     * verifying server-side session non-revocation, expiry, and users.active = 1.
+     * verifying server-side session non-revocation, expiry, and users.active = TRUE.
      *
      * @return array<string, mixed>|null
      */
@@ -233,14 +240,14 @@ final class AuthService
         }
 
         $stmt = Database::pdo()->prepare(
-            'SELECT u.*, s.session_id
+            'SELECT u.*, s.jti
              FROM user_sessions s
              INNER JOIN users u ON u.id = s.user_id
-             WHERE s.session_id = ?
+             WHERE s.jti = ?
                AND s.user_id = ?
                AND s.revoked_at IS NULL
-               AND s.expires_at > UTC_TIMESTAMP(3)
-               AND u.active = 1
+               AND s.expires_at > NOW()
+               AND u.active = TRUE
              LIMIT 1'
         );
         $stmt->execute([(string)$payload['sid'], (string)$payload['sub']]);
@@ -281,7 +288,7 @@ final class AuthService
             'email' => (string)$row['email'],
             'active' => (bool)$row['active'],
             'address' => [
-                'state' => (string)$row['state'],
+                'state' => (string)($row['state'] ?? 'Tamilnadu / தமிழ்நாடு'),
                 'zone' => (string)$row['zone'],
                 'wardNo' => (string)$row['ward_no'],
                 'streetName' => (string)$row['street_name'],

@@ -70,9 +70,9 @@ final class Config
     public static function dbDsn(): string
     {
         $host = self::get('DB_HOST', '127.0.0.1');
-        $port = self::get('DB_PORT', '3306');
+        $port = self::get('DB_PORT', '5432');
         $name = self::get('DB_NAME', 'tcmc_pet_registration');
-        return "mysql:host={$host};port={$port};dbname={$name};charset=utf8mb4";
+        return "pgsql:host={$host};port={$port};dbname={$name}";
     }
 
     public static function dbUser(): string

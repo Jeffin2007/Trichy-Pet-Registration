@@ -11,6 +11,7 @@ import {
   renewPetLicense,
   requestOwnershipTransfer,
   resolveOwnershipTransfer,
+  resubmitPetApplication,
   reviewPetApplication,
   submitPetApplications,
   updatePetLifecycle,
@@ -24,6 +25,18 @@ import {
   renewOfficialLicence,
   updateOfficialLicenceStatus,
 } from './services/licenceApi';
+import {
+  phpFetchPets,
+  phpGetMe,
+  phpHealthCheck,
+  phpRenewPet,
+  phpRequestTransfer,
+  phpResolveTransfer,
+  phpResubmitPet,
+  phpReviewPet,
+  phpSubmitPetsBatch,
+  phpUpdateLifecycle,
+} from './services/phpApi';
 import type {
   AttachmentFile,
   AuthView,
@@ -48,6 +61,8 @@ export function App() {
     return ref && sig ? { ref, sig } : null;
   });
   const [user, setUser] = useState<UserAccount | null>(() => getSession());
+  const [isLiveBackend, setIsLiveBackend] = useState<boolean>(false);
+  const [editingPet, setEditingPet] = useState<PetApplication | null>(null);
   const [authView, setAuthView] = useState<AuthView>('login');
   const [lang, setLang] = useState<Language>('en');
   const [sopOpen, setSopOpen] = useState(false);
@@ -63,21 +78,63 @@ export function App() {
     return existing ? getPetApplications(existing) : [];
   });
 
-  // Restore verified backend HttpOnly session cookie when loading an existing saved session
-  useEffect(() => {
-    const existing = getSession();
-    if (existing) {
-      void loginBackendSession({
-        mobileNumber: existing.mobileNumber,
-        pin: existing.pin,
-        role: existing.role,
-      });
+  const refreshPets = async (activeUser: UserAccount, liveOverride?: boolean) => {
+    const live = liveOverride ?? isLiveBackend;
+    const remote = await phpFetchPets();
+    if (remote.mode === 'php' && remote.ok) {
+      setPets(remote.data.pets);
+      return;
     }
+    if (live) {
+      // Never replace live PostgreSQL state with localStorage demo fixtures
+      return;
+    }
+    setPets(getPetApplications(activeUser));
+  };
+
+  // Detect live PHP + PostgreSQL backend & restore verified HttpOnly session cookie on reload
+  useEffect(() => {
+    void (async () => {
+      const live = await phpHealthCheck();
+      setIsLiveBackend(live);
+      if (live) {
+        const me = await phpGetMe();
+        if (me.mode === 'php' && me.ok) {
+          const serverUser = me.data.user;
+          setUser(serverUser);
+          setActiveTab(getDefaultTab(serverUser));
+          await refreshPets(serverUser, true);
+        } else {
+          clearSession();
+          setUser(null);
+          setPets([]);
+        }
+        return;
+      }
+      const existing = getSession();
+      if (existing) {
+        await loginBackendSession({
+          mobileNumber: existing.mobileNumber,
+          pin: existing.pin,
+          role: existing.role,
+        });
+        await refreshPets(existing, false);
+      }
+    })();
   }, []);
 
-  // Keep pet list synced across browser tabs (e.g., Pet Owner in tab 1, Official in tab 2)
+  // Keep pet list synced across browser tabs (live PHP refreshes from server; demo mode syncs localStorage)
   useEffect(() => {
     if (!user) return;
+    if (isLiveBackend) {
+      const syncLive = () => {
+        void refreshPets(user, true);
+      };
+      window.addEventListener('focus', syncLive);
+      return () => {
+        window.removeEventListener('focus', syncLive);
+      };
+    }
     const syncPets = () => setPets(getPetApplications(user));
     window.addEventListener('storage', syncPets);
     window.addEventListener('focus', syncPets);
@@ -85,23 +142,28 @@ export function App() {
       window.removeEventListener('storage', syncPets);
       window.removeEventListener('focus', syncPets);
     };
-  }, [user]);
+  }, [user, isLiveBackend]);
 
   const handleAuthenticated = async (loggedInUser: UserAccount) => {
-    // Establish backend HttpOnly session cookie BEFORE rendering the dashboard
-    // so immediate licence/approval API calls never hit 401 UNAUTHENTICATED.
-    await loginBackendSession({
-      mobileNumber: loggedInUser.mobileNumber,
-      pin: loggedInUser.pin,
-      role: loggedInUser.role,
-    });
-    setPets(getPetApplications(loggedInUser));
+    // In live PHP mode, phpLogin already established the verified HttpOnly session cookie.
+    // Only call Node demo loginBackendSession when NOT on the live PHP backend.
+    if (!isLiveBackend && loggedInUser.pin) {
+      await loginBackendSession({
+        mobileNumber: loggedInUser.mobileNumber,
+        pin: loggedInUser.pin,
+        role: loggedInUser.role,
+      });
+    }
+    await refreshPets(loggedInUser);
     setActiveTab(getDefaultTab(loggedInUser));
     setUser(loggedInUser);
     window.scrollTo(0, 0);
   };
 
   const handleTabChange = (nextTab: DashboardTab) => {
+    if (nextTab !== 'register-pet') {
+      setEditingPet(null);
+    }
     setActiveTab(nextTab);
     window.scrollTo(0, 0);
   };
@@ -110,13 +172,63 @@ export function App() {
     void logoutBackendSession();
     clearSession();
     setUser(null);
+    setEditingPet(null);
     setPets([]);
     setAuthView('login');
     window.scrollTo(0, 0);
   };
 
-  const handleSubmitBatch: Parameters<typeof DashboardShell>[0]['onSubmitBatch'] = (stagedPets) => {
+  const handleStartEditPet = (pet: PetApplication) => {
+    setEditingPet(pet);
+    setActiveTab('register-pet');
+    window.scrollTo(0, 0);
+  };
+
+  const handleCancelEditPet = () => {
+    setEditingPet(null);
+    setActiveTab('pet-details');
+    window.scrollTo(0, 0);
+  };
+
+  const handleResubmitPet: NonNullable<Parameters<typeof DashboardShell>[0]['onResubmitPet']> =
+    async (petId, updatedPet) => {
+      if (!user) return { ok: false, error: 'Not signed in.' };
+      const remote = await phpResubmitPet(petId, updatedPet);
+      if (remote.mode === 'php') {
+        if (!remote.ok) return { ok: false, error: remote.error };
+        await refreshPets(user);
+        setEditingPet(null);
+        setActiveTab('pet-details');
+        window.scrollTo(0, 0);
+        return { ok: true };
+      }
+      if (isLiveBackend) {
+        return { ok: false, error: 'Unable to reach the municipal server. Please retry.' };
+      }
+      const res = resubmitPetApplication(petId, user, updatedPet);
+      if (!res.ok) return res;
+      setPets(getPetApplications(user));
+      setEditingPet(null);
+      setActiveTab('pet-details');
+      window.scrollTo(0, 0);
+      return { ok: true };
+    };
+
+  const handleSubmitBatch: Parameters<typeof DashboardShell>[0]['onSubmitBatch'] = async (
+    stagedPets,
+  ) => {
     if (!user) return { ok: false, error: 'Not signed in.' };
+    const remote = await phpSubmitPetsBatch(stagedPets);
+    if (remote.mode === 'php') {
+      if (!remote.ok) return { ok: false, error: remote.error };
+      await refreshPets(user);
+      setActiveTab('pet-details');
+      window.scrollTo(0, 0);
+      return { ok: true };
+    }
+    if (isLiveBackend) {
+      return { ok: false, error: 'Unable to reach the municipal server. Please retry.' };
+    }
     const res = submitPetApplications(user, stagedPets);
     if (!res.ok) return res;
     setPets(getPetApplications(user));
@@ -131,6 +243,22 @@ export function App() {
     note: string,
   ): Promise<{ ok: boolean; message?: string; error?: string }> => {
     if (!user) return { ok: false, error: 'Not signed in.' };
+    const remote = await phpReviewPet(petId, status, note);
+    if (remote.mode === 'php') {
+      if (!remote.ok) return { ok: false, error: remote.error };
+      await refreshPets(user);
+      return {
+        ok: true,
+        message:
+          status === 'Approved'
+            ? 'Application approved and official licence issued in PostgreSQL.'
+            : 'Application flagged as Action Needed. Citizen will see your remarks.',
+      };
+    }
+    if (isLiveBackend) {
+      return { ok: false, error: 'Unable to reach the municipal server. Please retry.' };
+    }
+
     const allUpdated = reviewPetApplication(petId, status, note);
     setPets(getPetApplications(user));
 
@@ -188,7 +316,7 @@ export function App() {
     };
   };
 
-  const handleRenewPet = (
+  const handleRenewPet = async (
     petId: string,
     payload: {
       arvDate: string;
@@ -198,6 +326,11 @@ export function App() {
     },
   ) => {
     if (!user) return;
+    const remote = await phpRenewPet(petId, payload);
+    if (remote.mode === 'php') {
+      if (remote.ok) await refreshPets(user);
+      return;
+    }
     renewPetLicense(petId, payload);
     setPets(getPetApplications(user));
   };
@@ -208,6 +341,15 @@ export function App() {
     lifecycleNote: string,
   ): Promise<{ ok: boolean; message?: string; error?: string }> => {
     if (!user) return { ok: false, error: 'Not signed in.' };
+    const remote = await phpUpdateLifecycle(petId, lifecycleStatus, lifecycleNote);
+    if (remote.mode === 'php') {
+      if (!remote.ok) return { ok: false, error: remote.error };
+      await refreshPets(user);
+      return { ok: true, message: `Pet status updated to ${lifecycleStatus}.` };
+    }
+    if (isLiveBackend) {
+      return { ok: false, error: 'Unable to reach the municipal server. Please retry.' };
+    }
     const res = updatePetLifecycle(petId, lifecycleStatus, lifecycleNote);
     if (!res.ok) return { ok: false, error: res.error };
     setPets(getPetApplications(user));
@@ -277,13 +419,22 @@ export function App() {
     };
   };
 
-  const handleRequestTransfer = (
+  const handleRequestTransfer = async (
     petId: string,
     toOwnerMobile: string,
     reason: string,
     nocDocument: AttachmentFile | null,
   ) => {
     if (!user) return { ok: false as const, error: 'Not signed in.' };
+    const remote = await phpRequestTransfer(petId, toOwnerMobile, reason, nocDocument);
+    if (remote.mode === 'php') {
+      if (!remote.ok) return { ok: false as const, error: remote.error };
+      await refreshPets(user);
+      return { ok: true as const };
+    }
+    if (isLiveBackend) {
+      return { ok: false as const, error: 'Unable to reach the municipal server. Please retry.' };
+    }
     const res = requestOwnershipTransfer(petId, user, toOwnerMobile, reason, nocDocument);
     if (res.ok) setPets(getPetApplications(user));
     return res;
@@ -295,6 +446,21 @@ export function App() {
     note?: string,
   ): Promise<{ ok: boolean; message?: string; error?: string }> => {
     if (!user) return { ok: false, error: 'Not signed in.' };
+    const remote = await phpResolveTransfer(petId, decision, note);
+    if (remote.mode === 'php') {
+      if (!remote.ok) return { ok: false, error: remote.error };
+      await refreshPets(user);
+      return {
+        ok: true,
+        message:
+          decision === 'approve'
+            ? 'Ownership transfer approved and official licence amended.'
+            : 'Ownership transfer request rejected.',
+      };
+    }
+    if (isLiveBackend) {
+      return { ok: false, error: 'Unable to reach the municipal server. Please retry.' };
+    }
     const allUpdated = resolveOwnershipTransfer(petId, user, decision, note);
     setPets(getPetApplications(user));
 
@@ -371,10 +537,14 @@ export function App() {
           lang={lang}
           activeTab={activeTab}
           pets={pets}
+          editingPet={editingPet}
           onTabChange={handleTabChange}
           onOpenSop={() => setSopOpen(true)}
           onLogout={handleLogout}
           onSubmitBatch={handleSubmitBatch}
+          onStartEditPet={handleStartEditPet}
+          onCancelEditPet={handleCancelEditPet}
+          onResubmitPet={handleResubmitPet}
           onReviewPet={handleReviewPet}
           onRenewPet={handleRenewPet}
           onUpdateLifecycle={handleUpdateLifecycle}
@@ -385,6 +555,7 @@ export function App() {
         <AuthViews
           view={authView}
           lang={lang}
+          isLiveBackend={isLiveBackend}
           onLangChange={setLang}
           onNavigate={setAuthView}
           onOpenSop={() => setSopOpen(true)}

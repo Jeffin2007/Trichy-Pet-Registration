@@ -2,7 +2,7 @@ export type UserRole = 'Pet Owner' | 'Official' | 'Admin';
 
 export type Language = 'en' | 'ta';
 
-export type AuthView = 'login' | 'register' | 'forgot-pin';
+export type AuthView = 'login' | 'register';
 
 export type DashboardTab =
   | 'register-pet'
@@ -10,8 +10,7 @@ export type DashboardTab =
   | 'profile'
   | 'review-queue'
   | 'admin-overview'
-  | 'manage-users'
-  | 'manage-streets';
+  | 'manage-users';
 
 export interface UserAccount {
   id: string;
@@ -74,6 +73,20 @@ export interface PetApplication {
   ownerId: string;
   ownerName: string;
   ownerMobile: string;
+  ownerDetails?: {
+    title: string;
+    ownerName: string;
+    mobileNumber: string;
+    email: string;
+    address: {
+      doorNo: string;
+      localityBuildingName: string;
+      streetName: string;
+      zone: string;
+      wardNo: string;
+      pinCode: string;
+    };
+  };
   zone: string;
   wardNo: string;
   status: 'Pending Verification' | 'Approved' | 'Action Needed';

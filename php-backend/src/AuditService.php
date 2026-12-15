@@ -93,7 +93,9 @@ final class AuditService
             $metadata,
             $utcTimestamp
         ): array {
-            $headStmt = $pdo->query('SELECT current_event_hash FROM audit_events ORDER BY seq_no DESC LIMIT 1 FOR UPDATE');
+            // Serialize hash-chain appends across concurrent PostgreSQL READ COMMITTED transactions
+            $pdo->exec('SELECT pg_advisory_xact_lock(74202601)');
+            $headStmt = $pdo->query('SELECT current_event_hash FROM audit_events ORDER BY seq DESC LIMIT 1');
             $head = $headStmt->fetch();
             $prevHash = is_array($head) ? (string)$head['current_event_hash'] : self::GENESIS_HASH;
 
@@ -116,9 +118,10 @@ final class AuditService
             $ins = $pdo->prepare(
                 'INSERT INTO audit_events (
                    event_id, licence_id, licence_number, registration_ref, event_type,
-                   actor_identity, actor_role, utc_timestamp, metadata_json, hash_version,
+                   actor_identity, actor_role, utc_timestamp, metadata_json,
                    prev_event_hash, current_event_hash
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)
+                 RETURNING seq'
             );
             $ins->execute([
                 $eventId,
@@ -130,14 +133,14 @@ final class AuditService
                 $actorRole,
                 $ts,
                 $metadataJson,
-                self::HASH_VERSION,
                 $prevHash,
                 $currHash,
             ]);
 
-            $seqNo = (int)$pdo->lastInsertId();
+            $seqRow = $ins->fetch();
+            $seq = (int)($seqRow['seq'] ?? 0);
             return [
-                'seq_no' => $seqNo,
+                'seq' => $seq,
                 'event_id' => $eventId,
                 'licence_id' => $licenceId,
                 'licence_number' => $licenceNumber,
@@ -147,7 +150,6 @@ final class AuditService
                 'actor_role' => $actorRole,
                 'utc_timestamp' => $ts,
                 'metadata_json' => $metadataJson,
-                'hash_version' => self::HASH_VERSION,
                 'prev_event_hash' => $prevHash,
                 'current_event_hash' => $currHash,
             ];
@@ -166,7 +168,7 @@ final class AuditService
             if (!is_dir($dir)) {
                 mkdir($dir, 0700, true);
             }
-            $file = sprintf('%s/%010d_%s.json', $dir, (int)$row['seq_no'], $row['event_id']);
+            $file = sprintf('%s/%010d_%s.json', $dir, (int)$row['seq'], $row['event_id']);
             $fh = @fopen($file, 'xb');
             if ($fh !== false) {
                 fwrite($fh, json_encode([
@@ -179,7 +181,7 @@ final class AuditService
                 @chmod($file, 0440);
             }
         } catch (\Throwable $e) {
-            error_log('[tcmc-audit-vault] Backup write failed for seq ' . ($row['seq_no'] ?? '?'));
+            error_log('[tcmc-audit-vault] Backup write failed for seq ' . ($row['seq'] ?? '?'));
         }
     }
 
@@ -191,7 +193,7 @@ final class AuditService
     public static function verifyChain(): array
     {
         $rows = Database::pdo()
-            ->query('SELECT * FROM audit_events ORDER BY seq_no ASC')
+            ->query('SELECT * FROM audit_events ORDER BY seq ASC')
             ->fetchAll();
 
         $expectedPrev = self::GENESIS_HASH;
@@ -199,7 +201,7 @@ final class AuditService
         $issues = [];
 
         foreach ($rows as $row) {
-            $seq = (int)$row['seq_no'];
+            $seq = (int)$row['seq'];
             if ($seq !== $expectedSeq) {
                 $issues[] = ['code' => 'MISSING_OR_REORDERED_SEQ', 'seq' => $seq, 'expected' => $expectedSeq];
                 $expectedSeq = $seq;
@@ -207,6 +209,8 @@ final class AuditService
             if ((string)$row['prev_event_hash'] !== $expectedPrev) {
                 $issues[] = ['code' => 'BROKEN_LINK', 'seq' => $seq, 'eventId' => $row['event_id']];
             }
+            $metaDecoded = json_decode((string)$row['metadata_json'], true);
+            $canonicalMeta = is_array($metaDecoded) ? self::canonicalJson($metaDecoded) : (string)$row['metadata_json'];
             $recomputed = self::computeEventHash(
                 (string)$row['prev_event_hash'],
                 (string)$row['event_id'],
@@ -217,7 +221,7 @@ final class AuditService
                 (string)$row['actor_identity'],
                 (string)$row['actor_role'],
                 (string)$row['utc_timestamp'],
-                (string)$row['metadata_json']
+                $canonicalMeta
             );
             if (!hash_equals($recomputed, (string)$row['current_event_hash'])) {
                 $issues[] = ['code' => 'HASH_MISMATCH', 'seq' => $seq, 'eventId' => $row['event_id']];

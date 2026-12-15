@@ -4,40 +4,42 @@ declare(strict_types=1);
 namespace Tcmc\PetLicence;
 
 /**
- * MySQL-backed sliding-window rate limiter safe across multi-worker PHP-FPM / Apache deployments.
+ * PostgreSQL-backed sliding-window rate limiter safe across multi-worker PHP-FPM / Apache deployments.
  */
 final class RateLimiter
 {
     public static function enforce(string $bucket, string $keyId, int $maxRequests, int $windowSeconds): void
     {
         $pdo = Database::pdo();
-        $nowMs = (int)floor(microtime(true) * 1000);
-        $cutoffMs = $nowMs - ($windowSeconds * 1000);
-        $bucketKey = substr("{$bucket}:{$keyId}", 0, 160);
+        $now = time();
+        $windowStart = (int)(floor($now / $windowSeconds) * $windowSeconds);
+        $bucketKey = substr("{$bucket}:{$keyId}", 0, 128);
 
-        // Prune expired hits for this bucket (and opportunistically prune old global rows)
-        $del = $pdo->prepare('DELETE FROM rate_limits WHERE bucket_key = ? AND hit_at_ms <= ?');
-        $del->execute([$bucketKey, $cutoffMs]);
+        // Opportunistically prune ONLY expired windows belonging to this bucket (never wipe longer-window buckets)
+        $del = $pdo->prepare('DELETE FROM rate_limits WHERE bucket_key LIKE ? AND window_start < ?');
+        $del->execute(["{$bucket}:%", $windowStart - ($windowSeconds * 2)]);
 
-        $stmt = $pdo->prepare('SELECT COUNT(*) AS cnt, MIN(hit_at_ms) AS oldest FROM rate_limits WHERE bucket_key = ? AND hit_at_ms > ?');
-        $stmt->execute([$bucketKey, $cutoffMs]);
-        $row = $stmt->fetch();
-        $count = (int)($row['cnt'] ?? 0);
+        $upsert = $pdo->prepare(
+            'INSERT INTO rate_limits (bucket_key, window_start, hits)
+             VALUES (?, ?, 1)
+             ON CONFLICT (bucket_key, window_start)
+             DO UPDATE SET hits = rate_limits.hits + 1
+             RETURNING hits'
+        );
+        $upsert->execute([$bucketKey, $windowStart]);
+        $row = $upsert->fetch();
+        $hits = (int)($row['hits'] ?? 1);
 
         header("X-RateLimit-Limit: {$maxRequests}");
-        header('X-RateLimit-Remaining: ' . max(0, $maxRequests - $count - 1));
+        header('X-RateLimit-Remaining: ' . max(0, $maxRequests - $hits));
 
-        if ($count >= $maxRequests) {
-            $oldest = (int)($row['oldest'] ?? $nowMs);
-            $retryAfter = max(1, (int)ceil((($oldest + ($windowSeconds * 1000)) - $nowMs) / 1000));
+        if ($hits > $maxRequests) {
+            $retryAfter = max(1, ($windowStart + $windowSeconds) - $now);
             header("Retry-After: {$retryAfter}");
             Security::json(429, [
                 'error' => 'Too many requests. Please wait before trying again.',
                 'retryAfterSeconds' => $retryAfter,
             ]);
         }
-
-        $ins = $pdo->prepare('INSERT INTO rate_limits (bucket_key, hit_at_ms) VALUES (?, ?)');
-        $ins->execute([$bucketKey, $nowMs]);
     }
 }

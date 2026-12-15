@@ -1,6 +1,7 @@
-import { useState, type ChangeEvent } from 'react';
+import { useEffect, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   CheckCircle2,
   FileCheck2,
   FileText,
@@ -19,6 +20,7 @@ import {
   SPECIES_BREEDS,
 } from '../data/tcmcData';
 import { isDuplicatePetForOwner, type NewPetDraft } from '../services/api';
+import type { PetApplication } from '../types';
 import { getTodayIso, readAndOptimizeAttachment } from '../utils/fileUpload';
 
 type DraftPet = NewPetDraft;
@@ -72,20 +74,114 @@ export function validateArvDateWithin365Days(arvDate: string): string | null {
 
 interface PetRegisterFormProps {
   ownerId: string;
-  onSubmitBatch: (pets: DraftPet[]) => { ok: true } | { ok: false; error: string };
+  editingPet?: PetApplication | null;
+  onCancelEdit?: () => void;
+  onResubmit?: (
+    petId: string,
+    pet: DraftPet,
+  ) => { ok: true } | { ok: false; error: string } | Promise<{ ok: true } | { ok: false; error: string }>;
+  onSubmitBatch: (
+    pets: DraftPet[],
+  ) => { ok: true } | { ok: false; error: string } | Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
 const onlyDigits = (val: string, max: number) => val.replace(/\D/g, '').slice(0, max);
 
-export function PetRegisterForm({ ownerId, onSubmitBatch }: PetRegisterFormProps) {
-  const [draft, setDraft] = useState<DraftPet>(EMPTY_DRAFT);
-  const [customSpecies, setCustomSpecies] = useState('');
-  const [customBreed, setCustomBreed] = useState('');
-  const [customAddressProofType, setCustomAddressProofType] = useState('');
+function buildInitialEditState(pet: PetApplication): {
+  draft: DraftPet;
+  customSpecies: string;
+  customBreed: string;
+  customAddressProofType: string;
+} {
+  const knownSpecies = Object.keys(SPECIES_BREEDS);
+  const isKnownSpecies = knownSpecies.includes(pet.species);
+  const speciesBreeds = isKnownSpecies ? SPECIES_BREEDS[pet.species] ?? [] : [];
+  const isKnownBreed = isKnownSpecies && speciesBreeds.includes(pet.breed);
+  const isKnownAddrProof = (ADDRESS_PROOF_TYPES as readonly string[]).includes(pet.addressProofType);
+
+  return {
+    draft: {
+      petName: pet.petName,
+      species: isKnownSpecies ? pet.species : 'Other',
+      identificationMark: pet.identificationMark,
+      breed: isKnownBreed ? pet.breed : 'Other',
+      colour: pet.colour,
+      sex: pet.sex,
+      ageYears: String(pet.ageYears),
+      ageMonths: String(pet.ageMonths),
+      isSterilized: pet.isSterilized,
+      isAdoptedFromStreet: pet.isAdoptedFromStreet,
+      isMicrochipped: pet.isMicrochipped,
+      microchipNumber: pet.microchipNumber,
+      isArvAdministered: pet.isArvAdministered,
+      arvDate: pet.arvDate,
+      lastDewormingDate: pet.lastDewormingDate,
+      otherVaccination: pet.otherVaccination || 'None',
+      previousLicenseNo: pet.previousLicenseNo,
+      govtDispensaryName: pet.govtDispensaryName,
+      vetDoctorName: pet.vetDoctorName,
+      vetDoctorMobile: pet.vetDoctorMobile,
+      vetCouncilNumber: pet.vetCouncilNumber,
+      addressProofType: !pet.addressProofType
+        ? ''
+        : isKnownAddrProof
+          ? pet.addressProofType
+          : 'Other',
+      addressProofNumber: pet.addressProofNumber,
+      attachments: {
+        ownerPhoto: pet.attachments.ownerPhoto,
+        addressProof: pet.attachments.addressProof,
+        petPhoto: pet.attachments.petPhoto,
+        rabiesCert: pet.attachments.rabiesCert,
+        sterilizationCert: pet.attachments.sterilizationCert,
+      },
+    },
+    customSpecies: isKnownSpecies ? '' : pet.species,
+    customBreed: isKnownBreed ? '' : pet.breed,
+    customAddressProofType: !pet.addressProofType || isKnownAddrProof ? '' : pet.addressProofType,
+  };
+}
+
+export function PetRegisterForm({
+  ownerId,
+  editingPet,
+  onCancelEdit,
+  onResubmit,
+  onSubmitBatch,
+}: PetRegisterFormProps) {
+  const isEditing = Boolean(editingPet);
+  const initialEdit = editingPet ? buildInitialEditState(editingPet) : null;
+
+  const [draft, setDraft] = useState<DraftPet>(initialEdit ? initialEdit.draft : EMPTY_DRAFT);
+  const [customSpecies, setCustomSpecies] = useState(initialEdit ? initialEdit.customSpecies : '');
+  const [customBreed, setCustomBreed] = useState(initialEdit ? initialEdit.customBreed : '');
+  const [customAddressProofType, setCustomAddressProofType] = useState(
+    initialEdit ? initialEdit.customAddressProofType : '',
+  );
   const [staged, setStaged] = useState<Array<{ tempRef: string; pet: DraftPet }>>([]);
   const [declared, setDeclared] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (editingPet) {
+      const next = buildInitialEditState(editingPet);
+      setDraft(next.draft);
+      setCustomSpecies(next.customSpecies);
+      setCustomBreed(next.customBreed);
+      setCustomAddressProofType(next.customAddressProofType);
+      setStaged([]);
+      setDeclared(false);
+      setError(null);
+      setNotice(null);
+    } else {
+      setDraft(EMPTY_DRAFT);
+      setCustomSpecies('');
+      setCustomBreed('');
+      setCustomAddressProofType('');
+    }
+  }, [editingPet?.id]);
 
   const breeds = draft.species ? SPECIES_BREEDS[draft.species] ?? [] : [];
 
@@ -202,7 +298,15 @@ export function PetRegisterForm({ ownerId, onSubmitBatch }: PetRegisterFormProps
 
   const checkDuplicateAgainstExistingAndStaged = (resolved: DraftPet): string | null => {
     const norm = (s: string) => s.trim().toLowerCase();
-    if (isDuplicatePetForOwner(ownerId, resolved.petName, resolved.species, resolved.breed)) {
+    if (
+      isDuplicatePetForOwner(
+        ownerId,
+        resolved.petName,
+        resolved.species,
+        resolved.breed,
+        editingPet?.id,
+      )
+    ) {
       return `Duplicate pet: "${resolved.petName}" (${resolved.species} - ${resolved.breed}) is already registered under your account.`;
     }
     const inStaged = staged.some(
@@ -248,9 +352,39 @@ export function PetRegisterForm({ ownerId, onSubmitBatch }: PetRegisterFormProps
     setNotice(null);
   };
 
-  const handleFinalSubmit = () => {
+  const handleFinalSubmit = async () => {
+    if (submitting) return;
     setError(null);
     setNotice(null);
+
+    if (editingPet && onResubmit) {
+      const err = validateDraft(draft);
+      if (err) {
+        setError(err);
+        return;
+      }
+      const resolved = resolveDraft(draft);
+      const dupErr = checkDuplicateAgainstExistingAndStaged(resolved);
+      if (dupErr) {
+        setError(dupErr);
+        return;
+      }
+      if (!declared) {
+        setError('Please check the declaration box before resubmitting your application.');
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await onResubmit(editingPet.id, resolved);
+        if (!res.ok) {
+          setError(res.error);
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     let toSubmit = staged.map((s) => s.pet);
 
@@ -276,14 +410,19 @@ export function PetRegisterForm({ ownerId, onSubmitBatch }: PetRegisterFormProps
       return;
     }
 
-    const res = onSubmitBatch(toSubmit);
-    if (!res.ok) {
-      setError(res.error);
-      return;
+    setSubmitting(true);
+    try {
+      const res = await onSubmitBatch(toSubmit);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      resetDraftState();
+      setStaged([]);
+      setDeclared(false);
+    } finally {
+      setSubmitting(false);
     }
-    resetDraftState();
-    setStaged([]);
-    setDeclared(false);
   };
 
   const uploadSlots: Array<{
@@ -312,11 +451,38 @@ export function PetRegisterForm({ ownerId, onSubmitBatch }: PetRegisterFormProps
       <div className="page-header">
         <div>
           <h1>
-            Pet Register <span className="tamil-sub">/ செல்லப்பிராணி பதிவு</span>
+            {isEditing ? (
+              <>
+                Edit &amp; Resubmit Application — {editingPet?.petName}{' '}
+                <span className="tamil-sub">/ விண்ணப்பத்தைத் திருத்தி மீண்டும் சமர்ப்பிக்கவும்</span>
+              </>
+            ) : (
+              <>
+                Pet Register <span className="tamil-sub">/ செல்லப்பிராணி பதிவு</span>
+              </>
+            )}
           </h1>
-          <p>Enter pet details, veterinary consultant credentials, and upload all 4 required documents.</p>
+          <p>
+            {isEditing
+              ? `Reference No: ${editingPet?.referenceNo} — Update any required pet details, veterinary records, or uploaded documents and resubmit for verification.`
+              : 'Enter pet details, veterinary consultant credentials, and upload all 4 required documents.'}
+          </p>
         </div>
+        {isEditing && onCancelEdit && (
+          <button type="button" className="btn btn-secondary" onClick={onCancelEdit}>
+            <ArrowLeft size={16} /> Back to Pet Details
+          </button>
+        )}
       </div>
+
+      {isEditing && editingPet?.reviewNote && (
+        <div className="alert alert-warning" role="alert">
+          <ShieldAlert size={18} style={{ flexShrink: 0, marginTop: 1 }} />
+          <span>
+            <strong>Veterinary Officer Remarks (Action Needed):</strong> {editingPet.reviewNote}
+          </span>
+        </div>
+      )}
 
       {error && (
         <div className="alert alert-error" role="alert">
@@ -934,20 +1100,22 @@ export function PetRegisterForm({ ownerId, onSubmitBatch }: PetRegisterFormProps
           })}
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 18 }}>
-          <button type="button" className="btn btn-accent" onClick={handleSaveAndAddMore}>
-            <Plus size={16} />
-            <span>Save and Add More</span>
-          </button>
-          <button type="button" className="btn btn-secondary" onClick={handleClear}>
-            <RotateCcw size={15} />
-            <span>Clear Form</span>
-          </button>
-        </div>
+        {!isEditing && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 18 }}>
+            <button type="button" className="btn btn-accent" onClick={handleSaveAndAddMore}>
+              <Plus size={16} />
+              <span>Save and Add More</span>
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={handleClear}>
+              <RotateCcw size={15} />
+              <span>Clear Form</span>
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Staged Pets Table (mirrors SOP SN / Reference No table) */}
-      {staged.length > 0 && (
+      {!isEditing && staged.length > 0 && (
         <section className="card">
           <h3 style={{ fontSize: 16, marginBottom: 12 }}>
             Staged Pets Ready for Upload ({staged.length})
@@ -1045,10 +1213,34 @@ export function PetRegisterForm({ ownerId, onSubmitBatch }: PetRegisterFormProps
           </div>
         )}
 
-        <button type="button" className="btn btn-primary btn-full" onClick={handleFinalSubmit}>
-          <CheckCircle2 size={18} />
-          <span>Confirm and Upload Application</span>
-        </button>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          {isEditing && onCancelEdit && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={submitting}
+              onClick={onCancelEdit}
+            >
+              Cancel
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary btn-full"
+            style={{ flex: 1 }}
+            disabled={submitting}
+            onClick={handleFinalSubmit}
+          >
+            <CheckCircle2 size={18} />
+            <span>
+              {submitting
+                ? 'Submitting...'
+                : isEditing
+                  ? 'Save & Resubmit Full Application'
+                  : 'Confirm and Upload Application'}
+            </span>
+          </button>
+        </div>
       </section>
     </div>
   );

@@ -13,7 +13,7 @@ final class AuthController
     public static function login(): never
     {
         Security::assertSameOriginForMutation();
-        RateLimiter::enforce('auth-login-ip', Security::clientIp(), 15, 60);
+        RateLimiter::enforce('auth-login-ip', Security::clientIp(), 15, 300);
 
         $body = Security::readJsonBody();
         $mobile = preg_replace('/\D/', '', (string)($body['mobileNumber'] ?? '')) ?? '';
@@ -23,7 +23,8 @@ final class AuthController
         if (strlen($mobile) !== 10 || !preg_match('/^\d{6}$/', $pin)) {
             Security::jsonError(400, 'Please enter a valid 10-digit mobile number and 6-digit PIN.', 'BAD_REQUEST');
         }
-        RateLimiter::enforce('auth-login-acct', $mobile, 10, 300);
+        // Strict per-account brute-force protection for 6-digit PINs (5 attempts / 15 min)
+        RateLimiter::enforce('auth-login-acct', $mobile, 5, 900);
 
         $result = AuthService::login($mobile, $pin, $role);
         Security::json(200, $result);
@@ -49,23 +50,34 @@ final class AuthController
         $locality = trim((string)($addr['localityBuildingName'] ?? ''));
         $pinCode = preg_replace('/\D/', '', (string)($addr['pinCode'] ?? '')) ?? '';
 
-        if ($ownerName === '' || strlen($mobile) !== 10 || !filter_var($email, FILTER_VALIDATE_EMAIL) || !preg_match('/^\d{6}$/', $pin)) {
+        if (
+            $ownerName === '' || mb_strlen($ownerName) > 140 ||
+            !preg_match('/^[6-9]\d{9}$/', $mobile) ||
+            !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 160 ||
+            !preg_match('/^\d{6}$/', $pin)
+        ) {
             Security::jsonError(400, 'Please provide valid name, 10-digit mobile, email, and 6-digit PIN.', 'BAD_REQUEST');
         }
-        if ($zone === '' || $wardNo === '' || $streetName === '' || $doorNo === '' || strlen($pinCode) !== 6) {
+        if (
+            $zone === '' || $wardNo === '' ||
+            $streetName === '' || mb_strlen($streetName) > 160 ||
+            $doorNo === '' || mb_strlen($doorNo) > 64 ||
+            mb_strlen($locality) > 160 ||
+            strlen($pinCode) !== 6
+        ) {
             Security::jsonError(400, 'Complete Tiruchirappalli residential address (Zone, Ward, Street, Door No, 6-digit PIN code) is required.', 'BAD_REQUEST');
         }
 
         $pdo = Database::pdo();
         // Verify ward belongs to zone in official Trichy table
         $wardStmt = $pdo->prepare('SELECT 1 FROM wards WHERE ward_no = ? AND zone_id = ? LIMIT 1');
-        $wardStmt->execute([$wardNo, $zone]);
+        $wardStmt->execute([(int)$wardNo, $zone]);
         if (!$wardStmt->fetch()) {
             Security::jsonError(400, 'Selected Ward does not belong to the selected Tiruchirappalli Zone.', 'INVALID_WARD');
         }
 
         // Duplicate mobile / email check
-        $dup = $pdo->prepare('SELECT mobile_number, email FROM users WHERE mobile_number = ? OR email = ? LIMIT 1');
+        $dup = $pdo->prepare('SELECT mobile_number, email FROM users WHERE mobile_number = ? OR LOWER(email) = LOWER(?) LIMIT 1');
         $dup->execute([$mobile, $email]);
         $existing = $dup->fetch();
         if (is_array($existing)) {
@@ -79,10 +91,10 @@ final class AuthController
         $userId = 'usr-' . Security::uuidV4();
         $ins = $pdo->prepare(
             'INSERT INTO users (
-               id, role, can_approve_licences, can_manage_approvers, designation,
+               id, role, active, can_approve_licences, can_manage_approvers, designation,
                title, owner_name, mobile_number, email, pin_hash,
-               state, zone, ward_no, street_name, door_no, locality_building_name, pin_code, active
-             ) VALUES (?, \'Pet Owner\', 0, 0, \'Citizen\', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)'
+               zone, ward_no, street_name, door_no, locality_building_name, pin_code
+             ) VALUES (?, \'Pet Owner\', TRUE, FALSE, FALSE, \'Citizen\', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         $ins->execute([
             $userId,
@@ -91,7 +103,6 @@ final class AuthController
             $mobile,
             $email,
             AuthService::hashPin($pin),
-            'Tamilnadu / தமிழ்நாடு',
             $zone,
             $wardNo,
             $streetName,
@@ -104,43 +115,7 @@ final class AuthController
         $userStmt->execute([$userId]);
         $created = $userStmt->fetch();
 
-        Security::json(201, AuthService::createSessionForUser($created));
-    }
-
-    public static function forgotPin(): never
-    {
-        Security::assertSameOriginForMutation();
-        RateLimiter::enforce('auth-reset-ip', Security::clientIp(), 10, 300);
-
-        $body = Security::readJsonBody();
-        $mobile = preg_replace('/\D/', '', (string)($body['mobileNumber'] ?? '')) ?? '';
-        $email = strtolower(trim((string)($body['email'] ?? '')));
-        $newPin = isset($body['newPin']) ? (string)$body['newPin'] : null;
-
-        if (strlen($mobile) !== 10 || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
-            Security::jsonError(400, 'Enter your registered 10-digit mobile number and email address.', 'BAD_REQUEST');
-        }
-
-        $pdo = Database::pdo();
-        $stmt = $pdo->prepare('SELECT id FROM users WHERE mobile_number = ? AND email = ? AND active = 1 LIMIT 1');
-        $stmt->execute([$mobile, $email]);
-        $row = $stmt->fetch();
-        if (!is_array($row)) {
-            Security::jsonError(404, 'No active account matched that mobile number and email combination.', 'NOT_FOUND');
-        }
-
-        if ($newPin !== null && $newPin !== '') {
-            if (!preg_match('/^\d{6}$/', $newPin)) {
-                Security::jsonError(400, 'New PIN must be exactly 6 digits.', 'BAD_REQUEST');
-            }
-            $upd = $pdo->prepare('UPDATE users SET pin_hash = ? WHERE id = ?');
-            $upd->execute([AuthService::hashPin($newPin), $row['id']]);
-            // Revoke all existing sessions on PIN reset
-            AuthService::revokeAllSessionsForUser((string)$row['id'], 'PIN reset');
-            Security::json(200, ['ok' => true, 'message' => 'Your 6-digit login PIN has been updated. Please sign in.']);
-        }
-
-        Security::json(200, ['ok' => true, 'message' => 'Account verified. Enter your new 6-digit PIN.']);
+        Security::json(201, ['ok' => true, 'user' => AuthService::formatPublicUser($created)]);
     }
 
     public static function me(): never
@@ -153,8 +128,8 @@ final class AuthController
     {
         Security::assertSameOriginForMutation();
         $actor = AuthService::currentActor();
-        if ($actor !== null && !empty($actor['session_id'])) {
-            AuthService::revokeSession((string)$actor['session_id'], 'User logout');
+        if ($actor !== null && !empty($actor['jti'])) {
+            AuthService::revokeSession((string)$actor['jti']);
         }
         AuthService::clearSessionCookie();
         Security::json(200, ['ok' => true]);
@@ -164,20 +139,24 @@ final class AuthController
     {
         Security::assertSameOriginForMutation();
         $actor = AuthService::requireActor();
-        $count = AuthService::revokeAllSessionsForUser((string)$actor['id'], 'User revoked all sessions');
+        $count = AuthService::revokeAllSessionsForUser((string)$actor['id']);
         AuthService::clearSessionCookie();
         Security::json(200, ['ok' => true, 'revokedCount' => $count]);
     }
 
     public static function checkOwnerByMobile(): never
     {
-        AuthService::requireActor();
+        $actor = AuthService::requireActor();
+        // Prevent citizen mobile-number enumeration / directory harvesting
+        RateLimiter::enforce('recipient-lookup-user', (string)$actor['id'], 10, 300);
+        RateLimiter::enforce('recipient-lookup-ip', Security::clientIp(), 20, 300);
+
         $mobile = preg_replace('/\D/', '', (string)($_GET['mobile'] ?? '')) ?? '';
-        if (strlen($mobile) !== 10) {
+        if (!preg_match('/^[6-9]\d{9}$/', $mobile)) {
             Security::jsonError(400, 'Valid 10-digit mobile number required.', 'BAD_REQUEST');
         }
         $stmt = Database::pdo()->prepare(
-            "SELECT id, title, owner_name, zone, ward_no FROM users WHERE mobile_number = ? AND role = 'Pet Owner' AND active = 1 LIMIT 1"
+            "SELECT id, title, owner_name, zone, ward_no FROM users WHERE mobile_number = ? AND role = 'Pet Owner' AND active = TRUE LIMIT 1"
         );
         $stmt->execute([$mobile]);
         $row = $stmt->fetch();

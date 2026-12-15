@@ -32,6 +32,7 @@ final class CertificateRenderer
             file_put_contents($htmlFile, $html);
             $lower = strtolower(basename($bin));
             if (str_contains($lower, 'wkhtmltopdf')) {
+                // All assets (emblem & pet photo) are base64-inlined; forbid local file reads & external links
                 $cmd = [
                     $bin,
                     '--page-size', 'A4',
@@ -41,18 +42,27 @@ final class CertificateRenderer
                     '--margin-bottom', '0mm',
                     '--margin-left', '0mm',
                     '--disable-javascript',
-                    '--enable-local-file-access',
+                    '--disable-local-file-access',
+                    '--disable-external-links',
                     $htmlFile,
                     $pdfFile,
                 ];
             } else {
-                // Headless Chrome / Chromium
+                // Headless Chrome / Chromium with network egress blocked (SSRF prevention)
                 $cmd = [
                     $bin,
                     '--headless=new',
                     '--disable-gpu',
                     '--no-sandbox',
                     '--disable-javascript',
+                    '--disable-extensions',
+                    '--disable-background-networking',
+                    '--disable-sync',
+                    '--disable-default-apps',
+                    '--no-first-run',
+                    '--mute-audio',
+                    '--proxy-server=http://127.0.0.1:1',
+                    '--proxy-bypass-list=<-loopback>',
                     '--print-to-pdf-no-header',
                     '--print-to-pdf=' . $pdfFile,
                     'file://' . str_replace('\\', '/', $htmlFile),
@@ -69,11 +79,32 @@ final class CertificateRenderer
                 throw new \RuntimeException('PDF_RENDER_FAILED: Could not launch PDF renderer.');
             }
             fclose($pipes[0]);
-            stream_get_contents($pipes[1]);
-            stream_get_contents($pipes[2]);
+            stream_set_blocking($pipes[1], false);
+            stream_set_blocking($pipes[2], false);
+
+            // Enforce 30-second hard render timeout to prevent worker exhaustion DoS
+            $deadline = microtime(true) + 30.0;
+            $timedOut = false;
+            while (true) {
+                $status = proc_get_status($proc);
+                stream_get_contents($pipes[1]);
+                stream_get_contents($pipes[2]);
+                if (!$status['running']) {
+                    break;
+                }
+                if (microtime(true) >= $deadline) {
+                    $timedOut = true;
+                    @proc_terminate($proc, 9);
+                    break;
+                }
+                usleep(50_000);
+            }
             fclose($pipes[1]);
             fclose($pipes[2]);
             $exitCode = proc_close($proc);
+            if ($timedOut) {
+                throw new \RuntimeException('PDF_RENDER_FAILED: PDF renderer timed out after 30 seconds.');
+            }
 
             if ($exitCode !== 0 || !is_file($pdfFile)) {
                 throw new \RuntimeException("PDF_RENDER_FAILED: Renderer exited with code {$exitCode}.");

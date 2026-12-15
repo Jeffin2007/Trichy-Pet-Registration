@@ -112,29 +112,59 @@ function getRequestOrigin(req: IncomingMessage): string {
  *  - Rejects Origin headers that do not exactly match the expected origin
  */
 function assertSameOriginForMutation(req: IncomingMessage): void {
-  const fetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
-  if (fetchSite === 'cross-site') {
-    throw new Error('CSRF_REJECTED: Cross-site mutation request rejected.');
-  }
-  const origin = String(req.headers.origin ?? '').trim();
-  if (!origin) return;
   const expected = getRequestOrigin(req).replace(/\/+$/, '').toLowerCase();
   const allowed = new Set([expected, LICENCE_CONFIG.publicBaseUrl.replace(/\/+$/, '').toLowerCase()]);
-  if (!allowed.has(origin.replace(/\/+$/, '').toLowerCase())) {
-    throw new Error('CSRF_REJECTED: Untrusted Origin header on mutation request.');
+
+  const fetchSite = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
+  if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+    throw new Error('CSRF_REJECTED: Cross-origin mutation request rejected.');
+  }
+
+  let verifiedSameOrigin = fetchSite === 'same-origin';
+  const origin = String(req.headers.origin ?? '').trim();
+  if (origin) {
+    if (!allowed.has(origin.replace(/\/+$/, '').toLowerCase())) {
+      throw new Error('CSRF_REJECTED: Untrusted Origin header on mutation request.');
+    }
+    verifiedSameOrigin = true;
+  } else {
+    const referer = String(req.headers.referer ?? '').trim();
+    if (referer) {
+      let refOrigin = '';
+      try {
+        refOrigin = new URL(referer).origin.replace(/\/+$/, '').toLowerCase();
+      } catch {
+        throw new Error('CSRF_REJECTED: Malformed Referer header on mutation request.');
+      }
+      if (!allowed.has(refOrigin)) {
+        throw new Error('CSRF_REJECTED: Untrusted Referer origin on mutation request.');
+      }
+      verifiedSameOrigin = true;
+    }
+  }
+
+  const hasBearer = String(req.headers.authorization ?? '').startsWith('Bearer ');
+  const hasCookie = String(req.headers.cookie ?? '').includes('tcmc_session=');
+  if (hasCookie && !hasBearer && !verifiedSameOrigin) {
+    throw new Error('CSRF_REJECTED: Missing same-origin verification header on cookie-authenticated mutation.');
   }
 }
 
 /**
- * Object-level authorization (prevents IDOR):
- *  - Authorised Officers / Admins (canOperateLicences) may read/download licences
+ * Object-level authorization (prevents IDOR & cross-zone Official access):
+ *  - Admins may read/download city-wide licences
+ *  - Authorised Zone Veterinary Officials may ONLY read/download licences in their assigned Zone
  *  - Pet Owners may ONLY read/download licences where owner.ownerId === actor.id
  */
 function assertCanAccessLicence(
-  actor: { id: string; name: string; role: string },
-  licence: { owner: { ownerId: string } },
+  actor: { id: string; name: string; role: string; zone: string },
+  licence: { owner: { ownerId: string; zone?: string } },
 ): void {
-  if (canOperateLicences(actor)) return;
+  if (actor.role === 'Admin') return;
+  if (actor.role === 'Official' && canOperateLicences(actor)) {
+    if (!licence.owner.zone || licence.owner.zone === actor.zone) return;
+    throw new Error('ACCESS_DENIED: Veterinary Officials can only access licences within their assigned Zone.');
+  }
   if (licence.owner.ownerId === actor.id) return;
   throw new Error('ACCESS_DENIED: You are not authorised to access another citizen’s licence.');
 }
@@ -271,7 +301,9 @@ export async function handleLicenceApiRequest(req: IncomingMessage, res: ServerR
       } else {
         pdf = await readRequestBuffer(req);
       }
-      if (!pdf.length) throw new Error('BAD_REQUEST: Empty PDF payload.');
+      if (!pdf.length || !pdf.subarray(0, 5).equals(Buffer.from('%PDF-'))) {
+        throw new Error('BAD_REQUEST: Uploaded file is not a valid PDF document.');
+      }
       sendJson(res, 200, verifyUploadedLicencePdf(pdf));
       return true;
     }
@@ -295,6 +327,7 @@ export async function handleLicenceApiRequest(req: IncomingMessage, res: ServerR
       name: verifiedActor.name,
       role: verifiedActor.role,
       designation: verifiedActor.designation,
+      zone: verifiedActor.zone,
     };
 
     if (method === 'POST' && pathname === '/api/licences/issue') {
@@ -410,9 +443,12 @@ export async function handleLicenceApiRequest(req: IncomingMessage, res: ServerR
           actor,
           recordAuditDownload: !isInline,
         });
+        const safeFilename = file.filename.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 120) || 'licence.pdf';
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Content-Disposition', `${isInline ? 'inline' : 'attachment'}; filename="${file.filename}"`);
+        res.setHeader('Content-Disposition', `${isInline ? 'inline' : 'attachment'}; filename="${safeFilename}"`);
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+        res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'self';");
         res.setHeader('X-Document-SHA256', file.sha256);
         res.setHeader('X-Document-Version', String(file.versionNumber));
         res.setHeader('Cache-Control', 'no-store');

@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -8,6 +8,7 @@ import {
   Clock,
   Download,
   Eye,
+  FilePenLine,
   FileText,
   Maximize2,
   PawPrint,
@@ -22,9 +23,10 @@ import {
 } from 'lucide-react';
 import { ZONES } from '../data/tcmcData';
 import { findPetOwnerByMobile, getAllUsers } from '../services/api';
+import { phpFindRecipient } from '../services/phpApi';
 import { LicenceCertificateModal } from './LicenceCertificateModal';
 import type { AttachmentFile, PetApplication, PetLifecycleStatus, UserAccount } from '../types';
-import { getTodayIso, readAndOptimizeAttachment } from '../utils/fileUpload';
+import { getTodayIso, isSafeAttachmentUrl, readAndOptimizeAttachment } from '../utils/fileUpload';
 import { validateArvDateWithin365Days } from './PetRegisterForm';
 
 interface PetDetailsViewProps {
@@ -32,6 +34,7 @@ interface PetDetailsViewProps {
   pets: PetApplication[];
   mode: 'owner' | 'reviewer';
   onAddNew?: () => void;
+  onEditFlagged?: (pet: PetApplication) => void;
   onReview?: (
     petId: string,
     status: 'Approved' | 'Action Needed',
@@ -56,7 +59,10 @@ interface PetDetailsViewProps {
     toOwnerMobile: string,
     reason: string,
     nocDocument: AttachmentFile | null,
-  ) => { ok: true } | { ok: false; error: string };
+  ) =>
+    | { ok: true }
+    | { ok: false; error: string }
+    | Promise<{ ok: true } | { ok: false; error: string }>;
   onResolveTransfer?: (
     petId: string,
     decision: 'approve' | 'reject',
@@ -69,6 +75,7 @@ export function PetDetailsView({
   pets,
   mode,
   onAddNew,
+  onEditFlagged,
   onReview,
   onRenew,
   onUpdateLifecycle,
@@ -99,11 +106,43 @@ export function PetDetailsView({
   const [transferNoc, setTransferNoc] = useState<AttachmentFile | null>(null);
   const [transferDeclared, setTransferDeclared] = useState(false);
   const [transferError, setTransferError] = useState<string | null>(null);
+  const [verifiedRecipient, setVerifiedRecipient] = useState<{
+    title: string;
+    ownerName: string;
+    address: { zone: string; wardNo: string };
+  } | null>(null);
 
-  const verifiedRecipient =
-    transferMobile.length === 10 && transferMobile !== user.mobileNumber
-      ? findPetOwnerByMobile(transferMobile)
-      : null;
+  useEffect(() => {
+    let active = true;
+    if (transferMobile.length !== 10 || transferMobile === user.mobileNumber) {
+      setVerifiedRecipient(null);
+      return;
+    }
+    void (async () => {
+      const remote = await phpFindRecipient(transferMobile);
+      if (!active) return;
+      if (remote.mode === 'php') {
+        if (remote.ok && remote.data.found && remote.data.recipient) {
+          setVerifiedRecipient({
+            title: remote.data.recipient.title,
+            ownerName: remote.data.recipient.ownerName,
+            address: {
+              zone: remote.data.recipient.zone,
+              wardNo: remote.data.recipient.wardNo,
+            },
+          });
+        } else {
+          setVerifiedRecipient(null);
+        }
+        return;
+      }
+      const local = findPetOwnerByMobile(transferMobile);
+      setVerifiedRecipient(local);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [transferMobile, user.mobileNumber]);
 
   // Renewal form state
   const [renewArvDate, setRenewArvDate] = useState('');
@@ -223,7 +262,7 @@ export function PetDetailsView({
     setTransferError(null);
   };
 
-  const handleTransferSubmit = (e: FormEvent) => {
+  const handleTransferSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!transferringPet || !onRequestTransfer) return;
     setTransferError(null);
@@ -235,7 +274,7 @@ export function PetDetailsView({
       setTransferError('Please confirm the ownership relinquishment declaration.');
       return;
     }
-    const res = onRequestTransfer(transferringPet.id, transferMobile, transferReason, transferNoc);
+    const res = await onRequestTransfer(transferringPet.id, transferMobile, transferReason, transferNoc);
     if (!res.ok) {
       setTransferError(res.error);
       return;
@@ -342,7 +381,9 @@ export function PetDetailsView({
           </h1>
           <p>
             {mode === 'reviewer'
-              ? `Signed in as ${user.role}. Verify veterinary records and approve pet licenses.`
+              ? user.role === 'Official'
+                ? `Assigned to Zone ${user.address.zone} — showing Zone ${user.address.zone} applications only. Verify veterinary records and approve pet licenses.`
+                : `Signed in as ${user.role}. Verify veterinary records and approve pet licenses across all 5 zones.`
               : 'Track your submitted Tiruchirappalli pet registration applications and download approved digital licenses.'}
           </p>
         </div>
@@ -468,7 +509,7 @@ export function PetDetailsView({
             <option value="Deceased">Deceased</option>
           </select>
 
-          {(user.role === 'Admin' || user.role === 'Official') && (
+          {user.role === 'Admin' && (
             <select
               className="select"
               style={{ width: 'auto', minWidth: 165 }}
@@ -587,19 +628,29 @@ export function PetDetailsView({
                     </button>
                   )}
                   {mode === 'owner' &&
-                    ((pet.status === 'Approved' &&
-                      pet.lifecycleStatus === 'Active' &&
-                      !pet.pendingTransfer &&
-                      isWithinRenewalWindow(pet.validUntil)) ||
-                      (pet.status === 'Action Needed' && pet.lifecycleStatus !== 'Deceased')) &&
+                    pet.status === 'Action Needed' &&
+                    pet.lifecycleStatus !== 'Deceased' &&
+                    onEditFlagged && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => onEditFlagged(pet)}
+                      >
+                        <FilePenLine size={14} /> Edit &amp; Resubmit Application
+                      </button>
+                    )}
+                  {mode === 'owner' &&
+                    pet.status === 'Approved' &&
+                    pet.lifecycleStatus === 'Active' &&
+                    !pet.pendingTransfer &&
+                    isWithinRenewalWindow(pet.validUntil) &&
                     onRenew && (
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
                         onClick={() => openRenewModal(pet)}
                       >
-                        <RefreshCw size={14} />{' '}
-                        {pet.status === 'Action Needed' ? 'Resubmit Application' : 'Renew License'}
+                        <RefreshCw size={14} /> Renew License
                       </button>
                     )}
                   {mode === 'owner' &&
@@ -691,12 +742,17 @@ export function PetDetailsView({
                   <div style={{ fontSize: 13 }}>
                     Reason: <strong>{pet.pendingTransfer.reason}</strong> · Requested on{' '}
                     {pet.pendingTransfer.requestedAt.slice(0, 10)}
-                    {pet.pendingTransfer.nocDocument && (
+                    {pet.pendingTransfer.nocDocument &&
+                      isSafeAttachmentUrl(pet.pendingTransfer.nocDocument.dataUrl) && (
                       <>
                         {' '}
                         ·{' '}
                         <a
-                          href={pet.pendingTransfer.nocDocument.dataUrl}
+                          href={
+                            pet.pendingTransfer.nocDocument.dataUrl.startsWith('/api/attachments/')
+                              ? `${pet.pendingTransfer.nocDocument.dataUrl}?download=1`
+                              : pet.pendingTransfer.nocDocument.dataUrl
+                          }
                           download={pet.pendingTransfer.nocDocument.name}
                           style={{ fontWeight: 600, textDecoration: 'underline' }}
                         >
@@ -818,7 +874,10 @@ export function PetDetailsView({
 
       {/* Full Application & Uploaded Documents Inspection Modal */}
       {inspectingPet && (() => {
-        const citizen = getAllUsers().find((u) => u.id === inspectingPet.ownerId) ?? null;
+        const citizen =
+          inspectingPet.ownerDetails ??
+          getAllUsers().find((u) => u.id === inspectingPet.ownerId) ??
+          null;
         return (
         <div
           className="modal-backdrop"
@@ -1065,7 +1124,7 @@ export function PetDetailsView({
                       }}
                     >
                       <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8 }}>{label}</div>
-                      {file ? (
+                      {file && isSafeAttachmentUrl(file.dataUrl) ? (
                         file.type.startsWith('image/') ? (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                             <button
@@ -1109,7 +1168,11 @@ export function PetDetailsView({
                                 <Maximize2 size={13} /> View Full Photo
                               </button>
                               <a
-                                href={file.dataUrl}
+                                href={
+                                  file.dataUrl.startsWith('/api/attachments/')
+                                    ? `${file.dataUrl}?download=1`
+                                    : file.dataUrl
+                                }
                                 download={file.name}
                                 className="btn btn-ghost btn-sm"
                               >
@@ -1130,7 +1193,11 @@ export function PetDetailsView({
                               <Maximize2 size={13} /> Preview PDF
                             </button>
                             <a
-                              href={file.dataUrl}
+                              href={
+                                file.dataUrl.startsWith('/api/attachments/')
+                                  ? `${file.dataUrl}?download=1`
+                                  : file.dataUrl
+                              }
                               download={file.name}
                               className="btn btn-ghost btn-sm"
                             >
@@ -1657,7 +1724,8 @@ export function PetDetailsView({
                 maxHeight: '76vh',
               }}
             >
-              {viewingDoc.file.type.startsWith('image/') ? (
+              {isSafeAttachmentUrl(viewingDoc.file.dataUrl) ? (
+                viewingDoc.file.type.startsWith('image/') ? (
                 <img
                   src={viewingDoc.file.dataUrl}
                   alt={viewingDoc.label}
@@ -1682,6 +1750,11 @@ export function PetDetailsView({
                     background: '#ffffff',
                   }}
                 />
+              )
+              ) : (
+                <p style={{ color: '#f8fafc', fontSize: 13 }}>
+                  Blocked preview: attachment URL failed security validation.
+                </p>
               )}
             </div>
           </div>

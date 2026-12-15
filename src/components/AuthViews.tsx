@@ -27,13 +27,18 @@ import {
   getWards,
   registerPetOwner,
   saveStreetName,
-  verifyAndResetPin,
 } from '../services/api';
+import {
+  phpListStreets,
+  phpLogin,
+  phpRegisterOwner,
+} from '../services/phpApi';
 import type { AuthView, Language, UserAccount, UserRole } from '../types';
 
 interface AuthViewsProps {
   view: AuthView;
   lang: Language;
+  isLiveBackend: boolean;
   onLangChange: (lang: Language) => void;
   onNavigate: (view: AuthView) => void;
   onOpenSop: () => void;
@@ -45,6 +50,7 @@ const onlyDigits = (val: string, max: number) => val.replace(/\D/g, '').slice(0,
 export function AuthViews({
   view,
   lang,
+  isLiveBackend,
   onLangChange,
   onNavigate,
   onOpenSop,
@@ -173,6 +179,7 @@ export function AuthViews({
         {view === 'login' && (
           <LoginCard
             lang={lang}
+            isLiveBackend={isLiveBackend}
             initialMobile={postRegisterNotice?.mobile}
             successNotice={postRegisterNotice?.message ?? null}
             onClearNotice={() => setPostRegisterNotice(null)}
@@ -195,15 +202,6 @@ export function AuthViews({
             onRegistered={handleAccountCreated}
           />
         )}
-        {view === 'forgot-pin' && (
-          <ForgotPinCard
-            lang={lang}
-            onNavigate={(next) => {
-              onNavigate(next);
-              window.scrollTo(0, 0);
-            }}
-          />
-        )}
         <footer className="portal-footer portal-footer--auth">
           © {new Date().getFullYear()} Tiruchirappalli City Municipal Corporation · Developed by{' '}
           <strong>Jeffin Josva S</strong>
@@ -215,6 +213,7 @@ export function AuthViews({
 
 function LoginCard({
   lang,
+  isLiveBackend,
   initialMobile,
   successNotice,
   onClearNotice,
@@ -223,6 +222,7 @@ function LoginCard({
   onAuthenticated,
 }: {
   lang: Language;
+  isLiveBackend: boolean;
   initialMobile?: string;
   successNotice: string | null;
   onClearNotice: () => void;
@@ -249,13 +249,28 @@ function LoginCard({
       setError('PIN must be exactly 6 digits.');
       return;
     }
-    const res = checkLogin(role, mobile, pin);
-    if (!res.ok) {
-      setError(res.error);
-      return;
-    }
     setSigningIn(true);
     try {
+      const remote = await phpLogin(role, mobile, pin);
+      if (remote.mode === 'php') {
+        if (!remote.ok) {
+          setError(remote.error);
+          return;
+        }
+        onClearNotice();
+        // Never retain plaintext PIN in client memory when authenticated via HttpOnly session cookie
+        await onAuthenticated({ ...remote.data.user, pin: '' });
+        return;
+      }
+      if (isLiveBackend) {
+        setError('Unable to reach the municipal authentication server. Please try again.');
+        return;
+      }
+      const res = checkLogin(role, mobile, pin);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
       onClearNotice();
       await onAuthenticated(res.user);
     } finally {
@@ -403,19 +418,11 @@ function LoginCard({
         <div
           style={{
             display: 'flex',
-            justifyContent: 'space-between',
+            justifyContent: 'flex-end',
             alignItems: 'center',
             fontSize: 13.5,
           }}
         >
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            style={{ padding: '4px 6px' }}
-            onClick={() => onNavigate('forgot-pin')}
-          >
-            {lang === 'en' ? 'Forgot PIN?' : 'பின் மறந்துவிட்டதா?'}
-          </button>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -452,32 +459,34 @@ function LoginCard({
         </button>
       </div>
 
-      <div className="demo-box">
-        <div className="demo-box-title">Quick Demo Accounts (One-Click Fill)</div>
-        <div className="demo-chips">
-          <button
-            type="button"
-            className="demo-chip"
-            onClick={() => fillDemo('Pet Owner', '9876543210', '123456')}
-          >
-            Pet Owner
-          </button>
-          <button
-            type="button"
-            className="demo-chip"
-            onClick={() => fillDemo('Official', '9000011111', '111111')}
-          >
-            Vet Official
-          </button>
-          <button
-            type="button"
-            className="demo-chip"
-            onClick={() => fillDemo('Admin', '9999900000', '000000')}
-          >
-            Trichy Admin
-          </button>
+      {!isLiveBackend && (
+        <div className="demo-box">
+          <div className="demo-box-title">Quick Demo Accounts (Local Preview Only)</div>
+          <div className="demo-chips">
+            <button
+              type="button"
+              className="demo-chip"
+              onClick={() => fillDemo('Pet Owner', '9876543210', '123456')}
+            >
+              Pet Owner
+            </button>
+            <button
+              type="button"
+              className="demo-chip"
+              onClick={() => fillDemo('Official', '9000011111', '111111')}
+            >
+              Vet Official (Zone 4)
+            </button>
+            <button
+              type="button"
+              className="demo-chip"
+              onClick={() => fillDemo('Admin', '9999900000', '000000')}
+            >
+              Trichy Admin
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -521,11 +530,20 @@ function RegisterCard({
     setStreetSavedMsg(null);
   };
 
-  const handleWardChange = (nextWard: string) => {
+  const handleWardChange = async (nextWard: string) => {
     setWardNo(nextWard);
     setStreetId('');
-    setStreets(nextWard ? getStreets(zone, nextWard) : []);
     setStreetSavedMsg(null);
+    if (!nextWard) {
+      setStreets([]);
+      return;
+    }
+    const localStreets = getStreets(zone, nextWard);
+    setStreets(localStreets);
+    const remote = await phpListStreets(zone, nextWard);
+    if (remote.mode === 'php' && remote.ok && remote.data.streets.length > 0) {
+      setStreets(Array.from(new Set([...remote.data.streets, ...localStreets])).sort());
+    }
   };
 
   const handleAddCustomStreet = () => {
@@ -537,7 +555,7 @@ function RegisterCard({
     setStreetSavedMsg('Custom street added and selected.');
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     if (!title || !ownerName.trim()) {
@@ -576,7 +594,7 @@ function RegisterCard({
       return;
     }
 
-    const res = registerPetOwner({
+    const payload = {
       title,
       ownerName: ownerName.trim(),
       mobileNumber,
@@ -591,7 +609,21 @@ function RegisterCard({
         localityBuildingName: locality.trim(),
         pinCode,
       },
-    });
+    };
+    const remote = await phpRegisterOwner(payload);
+    if (remote.mode === 'php') {
+      if (!remote.ok) {
+        setError(remote.error);
+        return;
+      }
+      onRegistered(remote.data.user.mobileNumber);
+      return;
+    }
+    if (isLiveBackend) {
+      setError('Unable to reach the municipal registration server. Please try again.');
+      return;
+    }
+    const res = registerPetOwner(payload);
     if (!res.ok) {
       setError(res.error);
       return;
@@ -992,186 +1024,9 @@ function RegisterCard({
           </button>
           <button type="submit" className="btn btn-primary">
             <Building2 size={16} />
-            <span>Register & Sign In</span>
+            <span>Create Account</span>
           </button>
         </div>
-      </form>
-    </div>
-  );
-}
-
-function ForgotPinCard({
-  lang,
-  onNavigate,
-}: {
-  lang: Language;
-  onNavigate: (view: AuthView) => void;
-}) {
-  const [mobile, setMobile] = useState('');
-  const [email, setEmail] = useState('');
-  const [verified, setVerified] = useState(false);
-  const [newPin, setNewPin] = useState('');
-  const [confirmPin, setConfirmPin] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setSuccess(null);
-
-    if (mobile.length !== 10) {
-      setError('Mobile number must be exactly 10 digits.');
-      return;
-    }
-    if (!email.includes('@')) {
-      setError('Please enter your registered email address.');
-      return;
-    }
-
-    if (!verified) {
-      const res = verifyAndResetPin(mobile, email);
-      if (!res.ok) {
-        setError(res.error);
-        return;
-      }
-      setVerified(true);
-      setSuccess(res.message);
-      return;
-    }
-
-    if (newPin.length !== 6 || newPin !== confirmPin) {
-      setError('New PIN must be 6 digits and match Confirm PIN.');
-      return;
-    }
-
-    const res = verifyAndResetPin(mobile, email, newPin);
-    if (!res.ok) {
-      setError(res.error);
-      return;
-    }
-    setSuccess(res.message);
-  };
-
-  return (
-    <div className="auth-card">
-      <div style={{ marginBottom: 20 }}>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          style={{ padding: '4px 6px', marginBottom: 8 }}
-          onClick={() => onNavigate('login')}
-        >
-          <ArrowLeft size={15} /> Back to Sign In
-        </button>
-        <h2 style={{ fontSize: 22 }}>
-          {lang === 'en' ? 'Reset Login PIN' : 'பின் எண்ணை மீட்டமைக்கவும்'}
-        </h2>
-        <p style={{ fontSize: 13.5, color: 'var(--ink-500)', marginTop: 4 }}>
-          Verify your registered mobile number and email to set a new 6-digit PIN.
-        </p>
-      </div>
-
-      {error && (
-        <div className="alert alert-error" role="alert" style={{ marginBottom: 16 }}>
-          <AlertCircle size={18} style={{ flexShrink: 0 }} />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {success && (
-        <div className="alert alert-success" role="status" style={{ marginBottom: 16 }}>
-          <CheckCircle2 size={18} style={{ flexShrink: 0 }} />
-          <span>{success}</span>
-        </div>
-      )}
-
-      <form className="form-stack" onSubmit={handleSubmit} noValidate>
-        <div className="field">
-          <label htmlFor="fp-mobile">
-            Mobile Number <span className="tamil-sub">(கைபேசி எண்)</span>
-            <span className="req">*</span>
-          </label>
-          <div className="input-wrap">
-            <span className="input-icon">
-              <Phone size={16} />
-            </span>
-            <input
-              id="fp-mobile"
-              type="tel"
-              inputMode="numeric"
-              className="input input--with-icon"
-              placeholder="10-digit mobile number"
-              value={mobile}
-              disabled={verified}
-              onChange={(e) => setMobile(onlyDigits(e.target.value, 10))}
-              required
-            />
-          </div>
-        </div>
-
-        <div className="field">
-          <label htmlFor="fp-email">
-            Email <span className="tamil-sub">(மின்னஞ்சல்)</span>
-            <span className="req">*</span>
-          </label>
-          <div className="input-wrap">
-            <span className="input-icon">
-              <Mail size={16} />
-            </span>
-            <input
-              id="fp-email"
-              type="email"
-              className="input input--with-icon"
-              placeholder="you@example.com"
-              value={email}
-              disabled={verified}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-            />
-          </div>
-        </div>
-
-        {verified && (
-          <>
-            <div className="field">
-              <label htmlFor="fp-new-pin">
-                New 6-Digit PIN <span className="req">*</span>
-              </label>
-              <input
-                id="fp-new-pin"
-                type="password"
-                inputMode="numeric"
-                className="input"
-                placeholder="Enter new 6-digit PIN"
-                value={newPin}
-                onChange={(e) => setNewPin(onlyDigits(e.target.value, 6))}
-                required
-              />
-            </div>
-
-            <div className="field">
-              <label htmlFor="fp-confirm-pin">
-                Confirm New PIN <span className="req">*</span>
-              </label>
-              <input
-                id="fp-confirm-pin"
-                type="password"
-                inputMode="numeric"
-                className="input"
-                placeholder="Re-enter new 6-digit PIN"
-                value={confirmPin}
-                onChange={(e) => setConfirmPin(onlyDigits(e.target.value, 6))}
-                required
-              />
-            </div>
-          </>
-        )}
-
-        <button type="submit" className="btn btn-primary btn-full">
-          <span>{verified ? 'Update PIN' : 'Verify Account'}</span>
-          <ArrowRight size={17} />
-        </button>
       </form>
     </div>
   );

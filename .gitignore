@@ -29,6 +29,8 @@ php-backend/.env.*
 # Dependencies, build artifacts & local caches
 node_modules/
 dist/
+brag-output/
+security-audit-skill/
 .taste-skill/
 *.log
 security-test-results.json
